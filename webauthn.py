@@ -267,6 +267,36 @@ def cose_key_to_verify_key(cose: dict, alg: int):
     raise WebAuthnError(f'unsupported COSE key type {kty}')
 
 
+def _es256_signature_to_der(signature: bytes) -> bytes:
+    """把 ES256 签名规整成 DER（cryptography 的 ECDSA verify 只接受 DER）。
+
+    ★WebAuthn / CTAP2 规定：ES256 的 ``signature`` 是 **ASN.1 DER 编码** 的
+    ECDSA 签名（P-256 上通常 70~72 字节，r/s 含前导零时会更短），
+    **不是** 裸的 r||s。浏览器 ``navigator.credentials.get()`` 给的就是 DER。
+    少数库/夹具会给裸 r||s（64 字节），这里两种都收：
+
+    1. 先按 DER 解析，并要求重新编码后与原字节完全一致（顺带拒绝非规范 DER，
+       避免同一签名有多种编码导致的验签绕过）；
+    2. 否则按裸 r||s 处理。
+    """
+    from cryptography.hazmat.primitives.asymmetric import utils as asym_utils
+
+    if signature[:1] == b'\x30':
+        try:
+            r, s = asym_utils.decode_dss_signature(signature)
+            if asym_utils.encode_dss_signature(r, s) == signature:
+                return signature
+        except Exception:
+            pass                                   # 不是合法 DER，落到裸签名分支
+    if len(signature) == 64:
+        return asym_utils.encode_dss_signature(
+            int.from_bytes(signature[:32], 'big'),
+            int.from_bytes(signature[32:], 'big'))
+    raise WebAuthnError(
+        'ES256 signature must be DER-encoded or 64 raw bytes '
+        f'(got {len(signature)} bytes, leading 0x{signature[:1].hex() or "-"})')
+
+
 def _verify_signature(public_key, alg: int, signature: bytes, signed_data: bytes) -> None:
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec, rsa, padding, utils as asym_utils
@@ -274,12 +304,8 @@ def _verify_signature(public_key, alg: int, signature: bytes, signed_data: bytes
 
     try:
         if alg == COSE_ES256:
-            if len(signature) != 64:
-                raise WebAuthnError('ES256 signature must be 64 bytes')
-            der = asym_utils.encode_dss_signature(
-                int.from_bytes(signature[:32], 'big'),
-                int.from_bytes(signature[32:], 'big'))
-            public_key.verify(der, signed_data, ec.ECDSA(hashes.SHA256()))
+            public_key.verify(_es256_signature_to_der(signature), signed_data,
+                              ec.ECDSA(hashes.SHA256()))
         elif alg == COSE_RS256:
             public_key.verify(signature, signed_data,
                               padding.PKCS1v15(), hashes.SHA256())
@@ -319,9 +345,12 @@ def parse_auth_data(auth_data: bytes) -> dict:
             raise WebAuthnError('truncated credential id')
         cred_id = auth_data[55:55 + cred_len]
         cose_bytes = auth_data[55 + cred_len:]
-        cose = cbor_loads(cose_bytes)
+        cose, consumed = _cbor_read(cose_bytes, 0)
         if not isinstance(cose, dict):
             raise WebAuthnError('malformed COSE_Key')
+        # authData 尾部可能还挂着扩展（ED 标志：credProtect / hmac-secret …），
+        # 只截取真正的 COSE_Key 存库，避免把无关扩展字节当成公钥的一部分
+        cose_bytes = cose_bytes[:consumed]
         alg = cose.get(3)
         out.update({'aaguid': aaguid.hex(), 'credential_id': cred_id,
                     'public_key': cose_bytes, 'alg': alg})
@@ -439,9 +468,13 @@ def verify_registration(client_data_json_b64, attestation_object_b64,
     auth_data = att_obj.get('authData')
     if not isinstance(auth_data, bytes):
         raise WebAuthnError('missing authData in attestationObject')
-    # attestation 采用 none：fmt 必须是 none，否则说明客户端试图提交未校验的链
-    if str(att_obj.get('fmt') or '') != 'none':
-        raise WebAuthnError('only "none" attestation is supported')
+    # attestation 证明链：本 RP **不做**认证器证明校验（绝大多数自建服务的做法，
+    # 且与我们请求 conveyance=none 时的安全强度完全等价——安全关键的是随后的
+    # 断言签名，不是认证器型号）。因此不按 fmt 拒绝：Windows Hello / 企业策略 /
+    # 部分平台即便请求 none 也会回 packed 等格式，拒绝它们只会让注册无谓失败。
+    fmt = str(att_obj.get('fmt') or 'none')
+    if fmt != 'none':
+        logging.info(f'webauthn registration: attestation fmt={fmt} (chain not verified)')
 
     parsed = parse_auth_data(auth_data)
     if parsed['rp_id_hash'] != rp_id_hash(rid):

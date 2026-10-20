@@ -74,7 +74,10 @@ class FakeAuthenticator:
         }
 
     def assert_login(self, challenge: str, origin: str = ORIGIN, rp_id: str = RP_ID,
-                     uv: bool = True, counter: int = None, corrupt_sig: bool = False):
+                     uv: bool = True, counter: int = None, corrupt_sig: bool = False,
+                     raw_sig: bool = False):
+        """签名默认输出 **DER**（与真实浏览器一致）；raw_sig=True 生成裸 r||s
+        用来覆盖我们对该格式的兼容分支。"""
         self.counter = counter if counter is not None else self.counter + 1
         flags = wa.FLAG_UP | (wa.FLAG_UV if uv else 0)
         auth_data = self._auth_data(flags, rp_id)
@@ -82,10 +85,16 @@ class FakeAuthenticator:
                           "origin": origin}).encode()
         signed = auth_data + hashlib.sha256(cdj).digest()
         der = self.priv.sign(signed, ec.ECDSA(hashes.SHA256()))
-        r, s = decode_dss_signature(der)
-        sig = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+        if raw_sig:
+            r, s = decode_dss_signature(der)
+            sig = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+        else:
+            sig = der
         if corrupt_sig:
-            sig = bytes([sig[0] ^ 0xFF]) + sig[1:]
+            # 翻中间的字节：长度与（DER 的）结构都保持合法，只是签名值错了 ——
+            # 这样才能真正测到"验签失败"，而不是"签名格式非法"
+            mid = len(sig) // 2
+            sig = sig[:mid] + bytes([sig[mid] ^ 0xFF]) + sig[mid + 1:]
         return {
             "id": _b64u(self.cred_id),
             "response": {
@@ -206,13 +215,86 @@ def test_verify_registration_requires_uv():
                                challenge, rid=RP_ID, origins=ORIGINS)
 
 
-def test_verify_registration_rejects_non_none_attestation():
+def test_verify_registration_accepts_non_none_attestation_without_verifying():
+    """本 RP 不校验认证器证明链，故 packed 等格式应放行（否则真实平台注册会无谓失败）。
+
+    注意这**不降低**安全性：安全关键的是后续断言签名，attStmt 我们本来就不看。
+    """
     auth = FakeAuthenticator()
     challenge = wa.new_challenge()
     att = auth.register(challenge, fmt="packed")["response"]
-    with pytest.raises(wa.WebAuthnError, match="only \"none\""):
-        wa.verify_registration(att["clientDataJSON"], att["attestationObject"],
-                               challenge, rid=RP_ID, origins=ORIGINS)
+    out = wa.verify_registration(att["clientDataJSON"], att["attestationObject"],
+                                 challenge, rid=RP_ID, origins=ORIGINS)
+    assert out["credential_id"] == auth.cred_id
+
+
+# ---------- 签名格式：真实浏览器给 DER ----------
+def test_verify_assertion_accepts_der_signature():
+    """★回归：浏览器返回的是 ASN.1 DER 编码的 ECDSA 签名（70~72 字节），
+    早期实现只收裸 r||s，真实浏览器必然报 'must be 64 bytes'。"""
+    auth = FakeAuthenticator()
+    stored = _registered_stored(auth)
+    challenge = wa.new_challenge()
+    r = auth.assert_login(challenge, counter=1)["response"]
+    sig = wa.b64url_dec(r["signature"])
+    assert sig[:1] == b"\x30" and len(sig) != 64      # 确实是 DER，不是裸 r||s
+    assert wa.verify_assertion(r["clientDataJSON"], r["authenticatorData"],
+                               r["signature"], stored, challenge,
+                               rid=RP_ID, origins=ORIGINS) == 1
+
+
+def test_verify_assertion_still_accepts_raw_r_s():
+    """少数库/夹具给裸 r||s（64 字节），仍需兼容。"""
+    auth = FakeAuthenticator()
+    stored = _registered_stored(auth)
+    challenge = wa.new_challenge()
+    r = auth.assert_login(challenge, counter=1, raw_sig=True)["response"]
+    sig = wa.b64url_dec(r["signature"])
+    assert len(sig) == 64
+    assert wa.verify_assertion(r["clientDataJSON"], r["authenticatorData"],
+                               r["signature"], stored, challenge,
+                               rid=RP_ID, origins=ORIGINS) == 1
+
+
+def test_es256_signature_rejects_garbage_length():
+    auth = FakeAuthenticator()
+    stored = _registered_stored(auth)
+    challenge = wa.new_challenge()
+    r = auth.assert_login(challenge, counter=1)["response"]
+    bad_sig = wa.b64url_enc(b"\x01\x02\x03")
+    with pytest.raises(wa.WebAuthnError, match="DER-encoded or 64 raw bytes"):
+        wa.verify_assertion(r["clientDataJSON"], r["authenticatorData"],
+                            bad_sig, stored, challenge,
+                            rid=RP_ID, origins=ORIGINS)
+
+
+def test_es256_signature_rejects_non_canonical_der():
+    """非规范 DER（长度字节被拉长但值相同）必须被拒：同一签名不许有多种编码。"""
+    from cryptography.hazmat.primitives.asymmetric.utils import (
+        decode_dss_signature, encode_dss_signature)
+    auth = FakeAuthenticator()
+    stored = _registered_stored(auth)
+    challenge = wa.new_challenge()
+    r = auth.assert_login(challenge, counter=1)["response"]
+    der = wa.b64url_dec(r["signature"])
+    r_int, s_int = decode_dss_signature(der)
+    non_canonical = _lax_der(r_int, s_int)
+    assert non_canonical != der
+    with pytest.raises(wa.WebAuthnError):
+        wa.verify_assertion(r["clientDataJSON"], r["authenticatorData"],
+                            wa.b64url_enc(non_canonical), stored, challenge,
+                            rid=RP_ID, origins=ORIGINS)
+
+
+def _lax_der(r_int: int, s_int: int) -> bytes:
+    """手工产出一份"值相同但编码不紧凑"的 DER（多塞一个前导零）。"""
+    def enc_int(v: int) -> bytes:
+        # 34 字节：标准 DER 里 P-256 整数最长只到 33 字节（含符号位补零），
+        # 所以必定与规范编码不同，避免随机密钥导致的用例抖动
+        b = v.to_bytes(34, "big")
+        return b"\x02" + bytes([len(b)]) + b
+    body = enc_int(r_int) + enc_int(s_int)
+    return b"\x30" + bytes([len(body)]) + body
 
 
 # ---------- 底层：断言校验 ----------
