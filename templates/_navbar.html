@@ -5,7 +5,7 @@
                     <path d="M13 2L3 14h9v8l11-12h-9l-1-8z"></path>
                 </svg>
             </div>
-            <span class="logo-text" data-nav="/dashboard">Cloud LLM API 代理</span>
+            <span class="logo-text" data-nav="/dashboard">{{ t('app.brand') }}</span>
         </div>
         <div class="navbar-right">
             {% include "_notif_bell.html" %}
@@ -13,34 +13,38 @@
                 <i class="bi bi-wallet2 balence-icon"></i>
                 <span class="balence-amount" id="balenceAmount">¥0.00</span>
             </div>
+            {% include "_lang_switch.html" %}
             <div class="user-menu">
                 <div class="user-avatar" id="userAvatar" data-action="toggleUserMenu">U</div>
                 <div class="user-dropdown" id="userDropdown">
                     <div class="user-info-header">
-                        <div class="user-info-name" id="userName">用户</div>
-                        <div class="user-info-uid" id="userUid">UID: -</div>
+                        <div class="user-info-name" id="userName">{{ t('nav.user') }}</div>
+                        <div class="user-info-uid" id="userUid">{{ t('nav.uid') }}: -</div>
                     </div>
                     <div class="dropdown-item" data-nav="/dashboard">
-                        <i class="bi bi-speedometer2"></i><span>仪表板</span>
+                        <i class="bi bi-speedometer2"></i><span>{{ t('nav.dashboard') }}</span>
                     </div>
                     <div class="dropdown-item" data-nav="/social">
-                        <i class="bi bi-grid"></i><span>帖子广场</span>
+                        <i class="bi bi-grid"></i><span>{{ t('nav.posts') }}</span>
                     </div>
                     <div class="dropdown-item" data-nav="/social/friends">
-                        <i class="bi bi-people"></i><span>好友</span>
+                        <i class="bi bi-people"></i><span>{{ t('nav.friends') }}</span>
                     </div>
                     <div class="dropdown-item" data-nav="/social/chat">
-                        <i class="bi bi-chat-dots"></i><span>消息</span>
+                        <i class="bi bi-chat-dots"></i><span>{{ t('nav.messages') }}</span>
                     </div>
                     <a class="dropdown-item" href="/plans" style="text-decoration:none;color:inherit;">
-                        <i class="bi bi-stars"></i><span>套餐订阅</span>
+                        <i class="bi bi-stars"></i><span>{{ t('nav.plans') }}</span>
+                    </a>
+                    <a class="dropdown-item" href="/models" style="text-decoration:none;color:inherit;">
+                        <i class="bi bi-collection"></i><span>{{ t('nav.models') }}</span>
                     </a>
                     <div class="dropdown-divider"></div>
                     <div class="dropdown-item" data-nav="/settings">
-                        <i class="bi bi-gear"></i><span>设置</span>
+                        <i class="bi bi-gear"></i><span>{{ t('nav.settings') }}</span>
                     </div>
                     <div class="dropdown-item danger" data-action="logout">
-                        <i class="bi bi-box-arrow-right"></i><span>退出登录</span>
+                        <i class="bi bi-box-arrow-right"></i><span>{{ t('nav.logout') }}</span>
                     </div>
                 </div>
             </div>
@@ -64,8 +68,8 @@
             const uid = document.getElementById('userUid');
             if (ba) ba.textContent = '¥' + Number(data.balence || 0).toFixed(2);
             if (av) av.textContent = (data.username || 'U').charAt(0).toUpperCase();
-            if (un) un.textContent = data.username || '用户';
-            if (uid) uid.textContent = 'UID: ' + (data.uid || '-');
+            if (un) un.textContent = data.username || {{ t('nav.user')|tojson }};
+            if (uid) uid.textContent = {{ t('nav.uid')|tojson }} + ': ' + (data.uid || '-');
         }
         // 余额/用户名由统一 SSE（/api/stream 的 userinfo 事件）实时推送，无需每页 fetch /userinfo
         document.addEventListener('userinfo-update', (e) => applyNavbarUser(e.detail));

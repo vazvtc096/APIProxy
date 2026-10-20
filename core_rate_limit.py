@@ -26,6 +26,9 @@ RATE_LIMITS = {
     'cluster': {'window': 60, 'max': 5},
     # Debug Console 登录：最高权限入口（管理员账号 + 控制台密钥），严格限流
     'console': {'window': 60, 'max': 5},
+    # 通用 UI 写操作（语言切换等不改业务状态的偏好端点）：
+    # 未登录也可调用，必须限流，否则任何人都能无成本地刷写端点
+    'ui': {'window': 60, 'max': 30},
 }
 
 
@@ -68,14 +71,17 @@ def _get_rate_limit_key(category: str) -> str:
     return f"ip:{_get_client_ip()}"
 
 
-def _check_rate_limit(category: str) -> tuple[bool, int]:
+def _check_rate_limit(category: str, key: str = None) -> tuple[bool, int]:
     """检查是否超过限流（Redis 优先，SQLite 回退）
     返回：(是否允许, 剩余可用次数)
+
+    key: 可选显式限流标识（如 WebSocket 路由无 request 上下文，
+    调用方认证后传入 f"user:{owner}"）。缺省时按 session/IP 自动推导。
     """
     if category not in RATE_LIMITS:
         return True, 999
     config = RATE_LIMITS[category]
-    key = _get_rate_limit_key(category)
+    key = key or _get_rate_limit_key(category)
     window = config['window']
     max_req = config['max']
 

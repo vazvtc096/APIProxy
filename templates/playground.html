@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="{{ html_lang }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -515,6 +515,7 @@
             <span class="logo-text" data-nav="/dashboard">Cloud LLM API 代理</span>
         </div>
         <div class="navbar-right">
+            {% include "_lang_switch.html" %}
             {% include "_notif_bell.html" %}
             <div class="balence-display">
                 <i class="bi bi-wallet2 balence-icon"></i>

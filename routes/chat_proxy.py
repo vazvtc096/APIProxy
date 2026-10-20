@@ -5,7 +5,7 @@ from ..core import *
 from .. import social, oauth, upstreams, pricing
 from .. import hooks as _hooks
 from .. import announcements as _ann
-from ..apikey import APIKey, hash_password, verify_password, generate_uid, _get_user_by_name, _verify_user_password
+from ..apikey import APIKey, hash_password, verify_password, generate_uid, _get_user_by_name, _verify_user_password, _hash_apikey
 from ..configs import BASEURL, APIKEY, DEBUG_CONSOLE_ENABLED, DEBUG_CONSOLE_SECRET, SSL_ENABLED, SESSION_SECRET, OAUTH_JWT_SECRET, SMTP_CONFIGURED
 from .. import configs
 from ..constants import CHAR_PRICE_LOOKUP, UNEXCEPT_CHAR, MONEY_PER_MILLION_TOKENS, UNEXCEPT_MODEL, MAX_OVERDRAFT
@@ -143,6 +143,70 @@ def _visible_models(out: dict, owner: str, key_hash: str) -> dict:
     res['data'] = [{'id': m} for m in ids]
     res['count'] = len(ids)
     return res
+
+
+async def _resolve_caller() -> tuple:
+    """解析调用者身份，返回 (owner, key_hash, authed)。
+
+    与 list_models 同一套鉴权顺序：APIKey -> OAuth Bearer(api scope) -> 登录会话。
+    """
+    owner, key_hash, authed = '', '', False
+    auth = request.headers.get('Authorization')
+    if auth and auth.startswith('Bearer '):
+        token = auth.split(' ', 1)[1]
+        try:
+            ak = APIKey.from_apikey(token)
+        except Exception:
+            ak = None
+        if ak is not None:
+            authed = True
+            owner = ak.owner or ''
+            try:
+                from ..apikey import _hash_apikey
+                key_hash = _hash_apikey(token)
+            except Exception:
+                key_hash = ''
+        else:
+            oauth_info = await oauth.validate_bearer(async_db_query, token)
+            if oauth_info and 'api' in oauth_info['scope'].split():
+                authed = True
+                owner = oauth_info.get('user_name') or oauth_info.get('username') or ''
+    if not authed and 'user' in session:
+        authed = True
+        owner = session.get('user', '') or ''
+    return owner, key_hash, authed
+
+
+@chat_proxy_bp.route('/v1/models/<path:model_id>', methods=['GET'])
+@chat_proxy_bp.route('/api/models/<path:model_id>', methods=['GET'])
+async def retrieve_model(model_id):
+    """单模型检索（OpenAI GET /v1/models/{model} 兼容）。
+
+    模型目录来自各上游合并结果；返回前按用户组 + 令牌白名单做可见性过滤，
+    不可见与不存在统一返回 404，避免通过探测泄露其他分组/令牌的模型清单。
+    """
+    owner, key_hash, authed = await _resolve_caller()
+    if not authed:
+        return jsonify({'error': 'unauthorized',
+                        'error_description': '需要登录会话，或有效的 API Key / OAuth Bearer（api scope）'}), 401
+    try:
+        ids = await upstreams.refresh_models()
+    except Exception as e:
+        logging.warning(f"retrieve_model: 上游刷新失败：{e}")
+        ids = upstreams.list_all_models()
+    out = {'object': 'list', 'data': [{'id': i} for i in ids], 'count': len(ids)}
+    visible = {d['id'] for d in _visible_models(out, owner, key_hash)['data']}
+    if model_id not in visible:
+        return jsonify({'error': f"The model '{model_id}' does not exist",
+                        'type': 'invalid_request_error',
+                        'code': 'model_not_found'}), 404
+    ups = upstreams.model_upstreams(model_id)
+    return jsonify({
+        'id': model_id,
+        'object': 'model',
+        'created': int(_MODELS_CACHE.get('ts') or 0),
+        'owned_by': ups[0] if ups else 'apiproxy',
+    }), 200
 
 
 
@@ -502,6 +566,218 @@ async def responses_api():
         except Exception as e:
             logging.error(f"Responses API error for user {owner}: {e}")
             return jsonify({'error': 'Service temporarily unavailable, please try again later'}), 500
+
+
+# ========== one-api / NewAPI 兼容额度查询端点 ==========
+# ChatGPT-Next-Web / NextChat / LobeChat 等第三方客户端查 key 额度的事实标准。
+# 口径：APIProxy 为货币计费体系（无 quota 点数换算），余额与用量直接以货币计；
+# total_usage 按 OpenAI 原生口径返回「美分」（客户端普遍按 total_usage/100 展示美元）。
+
+
+async def _billing_auth():
+    """额度查询端点鉴权：Bearer APIKey 优先，OAuth(api scope) 兜底。
+    返回 (owner, key_hash) 或 (None, None)。"""
+    auth = request.headers.get('Authorization')
+    if not auth or not auth.startswith('Bearer '):
+        return None, None
+    token_str = auth.split(' ', 1)[1]
+    try:
+        ak = APIKey.from_apikey(token_str)
+        if ak is not None:
+            try:
+                key_hash = _hash_apikey(token_str)
+            except Exception:
+                key_hash = ''
+            return ak.owner, key_hash
+    except Exception:
+        pass
+    oauth_info = await oauth.validate_bearer(async_db_query, token_str)
+    if oauth_info and 'api' in oauth_info['scope'].split():
+        return (oauth_info.get('user_name') or oauth_info.get('username') or ''), ''
+    return None, None
+
+
+def _token_quota_remaining(key_hash: str):
+    """令牌级额度（NewAPI 语义）：设置了 quota 的 key 返回 (remaining, used)，未设返回 None。"""
+    if not key_hash:
+        return None
+    try:
+        from .. import tokenpolicy as _tp
+        p = _tp.get_policy(key_hash) or {}
+        quota = p.get('quota')
+        if quota is None:
+            return None
+        used = float(p.get('used') or 0.0)
+        return max(0.0, float(quota) - used), used
+    except Exception as e:
+        logging.warning(f"billing token quota lookup failed: {e}")
+        return None
+
+
+@chat_proxy_bp.route('/v1/dashboard/billing/subscription', methods=['GET'])
+@chat_proxy_bp.route('/dashboard/billing/subscription', methods=['GET'])
+async def billing_subscription():
+    """one-api/NewAPI 兼容：key 额度订阅信息。
+
+    优先级：令牌级 quota（key 设了额度上限）→ 用户余额 + 超支限额。
+    """
+    owner, key_hash = await _billing_auth()
+    if not owner:
+        return jsonify({'error': 'Invalid API key or OAuth access token'}), 401
+
+    tq = _token_quota_remaining(key_hash)
+    if tq is not None:
+        remaining, _used = tq
+        return jsonify({
+            'object': 'billing_subscription',
+            'has_payment_method': True,
+            'soft_limit_usd': round(remaining, 2),
+            'hard_limit_usd': round(remaining, 2),
+            'system_hard_limit_usd': round(remaining, 2),
+            'access_until': None,
+        }), 200
+
+    rows = await async_db_query(
+        "SELECT balence, max_overdraft FROM users WHERE user_name = ?", (owner,))
+    if not rows:
+        return jsonify({'error': 'user not found'}), 404
+    balence = float(rows[0]['balence'] or 0.0)
+    # 订阅额度（迁移 0011）：优先于余额消耗的可消费额度，计入可用总额，
+    # 否则第三方客户端会低估订阅用户的剩余额度。
+    sub_left = 0.0
+    try:
+        from .. import subscription as _sub
+        _sub_row = await _sub.get_active_subscription(owner)
+        if _sub_row:
+            sub_left = max(0.0, float(_sub_row.get('quota_granted') or 0.0)
+                           - float(_sub_row.get('quota_used') or 0.0))
+    except Exception as e:
+        logging.warning(f"billing subscription quota lookup failed: {e}")
+    limit = balence + float(rows[0]['max_overdraft'] or 0.0) + sub_left
+    return jsonify({
+        'object': 'billing_subscription',
+        'has_payment_method': True,
+        'soft_limit_usd': round(balence, 2),
+        'hard_limit_usd': round(limit, 2),
+        'system_hard_limit_usd': round(limit, 2),
+        'access_until': None,
+    }), 200
+
+
+@chat_proxy_bp.route('/v1/dashboard/billing/usage', methods=['GET'])
+@chat_proxy_bp.route('/dashboard/billing/usage', methods=['GET'])
+async def billing_usage():
+    """one-api/NewAPI 兼容：已用量查询（total_usage 单位为美分）。
+
+    令牌级 quota 模式返回该 key 累计消耗；否则按 start_date/end_date
+    （默认最近 100 天）聚合 usage_logs.cost。
+    """
+    owner, key_hash = await _billing_auth()
+    if not owner:
+        return jsonify({'error': 'Invalid API key or OAuth access token'}), 401
+
+    tq = _token_quota_remaining(key_hash)
+    if tq is not None:
+        _remaining, used = tq
+        return jsonify({'object': 'list', 'total_usage': round(used * 100, 2),
+                        'daily_costs': []}), 200
+
+    import datetime as _dt
+    end_date = (request.args.get('end_date') or '').strip()
+    start_date = (request.args.get('start_date') or '').strip()
+    try:
+        _end = _dt.date.fromisoformat(end_date) if end_date else _dt.date.today() + _dt.timedelta(days=1)
+        _start = _dt.date.fromisoformat(start_date) if start_date else _end - _dt.timedelta(days=100)
+    except ValueError:
+        return jsonify({'error': 'invalid start_date/end_date, expect YYYY-MM-DD'}), 400
+
+    rows = await async_db_query(
+        "SELECT COALESCE(SUM(cost), 0) AS total FROM usage_logs "
+        "WHERE user_name = ? AND created_at >= ? AND created_at <= ?",
+        (owner, f"{_start.isoformat()} 00:00:00", f"{_end.isoformat()} 23:59:59"))
+    total = float((rows[0] or {}).get('total') or 0.0) if rows else 0.0
+    return jsonify({'object': 'list', 'total_usage': round(total * 100, 2),
+                    'daily_costs': []}), 200
+
+
+@chat_proxy_bp.route('/api/usage/token', methods=['GET'])
+async def api_usage_token():
+    """NewAPI 兼容：凭 key 本身查询令牌额度（无需登录态，key 即凭证）。"""
+    key = (request.args.get('key') or '').strip()
+    if not key:
+        auth = request.headers.get('Authorization')
+        if auth and auth.startswith('Bearer '):
+            key = auth.split(' ', 1)[1].strip()
+    if not key:
+        return jsonify({'success': False, 'message': 'key is required'}), 400
+    try:
+        ak = APIKey.from_apikey(key)
+    except Exception:
+        return jsonify({'success': False, 'message': '无效的令牌'}), 401
+    key_hash = _hash_apikey(key)
+    tq = _token_quota_remaining(key_hash)
+    if tq is not None:
+        remaining, used = tq
+        return jsonify({'success': True, 'message': '', 'data': {
+            'used': round(used, 6), 'quota': round(used + remaining, 6),
+            'unlimited': False}}), 200
+    rows = await async_db_query(
+        "SELECT balence, max_overdraft FROM users WHERE user_name = ?", (ak.owner,))
+    balence = float((rows[0] or {}).get('balence') or 0.0) if rows else 0.0
+    overdraft = float((rows[0] or {}).get('max_overdraft') or 0.0) if rows else 0.0
+    return jsonify({'success': True, 'message': '', 'data': {
+        'used': round(max(0.0, -balence), 6),
+        'quota': round(balence + overdraft, 6),
+        'unlimited': False}}), 200
+
+
+# ========== 模型广场（公开模型价格/可用性展示，对齐 NewAPI 模型广场） ==========
+
+_SQUARE_CACHE = {'data': None, 'ts': 0.0}
+_SQUARE_TTL = 60.0
+
+
+@chat_proxy_bp.route('/api/models/square', methods=['GET'])
+async def models_square_api():
+    """公开模型广场数据：模型 + 输入/输出单价（每百万单位）+ 可服务渠道数。
+
+    - 无需登录（价格公示是 to-C SaaS 标准做法；渠道只给数量不给名字）。
+    - 单价口径与计费一致（config.yaml 定价 -> DB 定价 -> default 兜底）。
+    - priced=False 表示尚未由管理员定价（展示「待定价」标签，计费走兜底价）。
+    - 60s 进程内缓存，公开端点不逐请求查库。
+    """
+    now = time.time()
+    if _SQUARE_CACHE['data'] is not None and (now - _SQUARE_CACHE['ts']) < _SQUARE_TTL:
+        return jsonify(_SQUARE_CACHE['data'])
+
+    ids = upstreams.list_all_models()
+    db_prices = {}
+    try:
+        rows = await async_db_query("SELECT model, input, output, priced FROM model_prices")
+        db_prices = {r['model']: r for r in (rows or [])}
+    except Exception:
+        db_prices = {}
+    cfg_models = ((configs.PRICING or {}).get('models') or {})
+
+    out = []
+    for m in ids:
+        in_price, out_price = pricing.resolve_price(m)
+        dbp = db_prices.get(m) or {}
+        cfg_entry = cfg_models.get(m)
+        priced = bool(dbp.get('priced')) or (
+            isinstance(cfg_entry, dict) and ('input' in cfg_entry or 'output' in cfg_entry))
+        out.append({
+            'model': m,
+            'input': in_price,
+            'output': out_price,
+            'priced': priced,
+            'upstream_count': len(upstreams.model_upstreams(m)),
+        })
+    data = {'models': out, 'count': len(out), 'unit': 'per_million',
+            'currency': 'CNY', 'updated_at': int(now)}
+    _SQUARE_CACHE['data'] = data
+    _SQUARE_CACHE['ts'] = now
+    return jsonify(data)
 
 
 # ========== OAuth 2.0 授权服务器端点 ==========

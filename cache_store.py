@@ -10,7 +10,9 @@
                （单进程，支持 TTL）。
 
 所有后端提供与 redis-py 子集兼容的接口：
-  get / set / setex / delete / exists / incr / expire / ttl / keys / flush / ping
+  get / set / setex / delete / delete_pattern / exists / incr / expire / ttl / keys / flush / ping
+通配失效优先走后端原生路径：Redis 使用 SCAN + 分批 DEL，集群 Worker 由 LB
+在内存端一次匹配删除，避免 Worker 为每个键单独发 HTTP 请求。
 调用方（会话缓存、限流）无需关心底层是 Redis、LB 还是本地内存。
 """
 
@@ -59,6 +61,22 @@ class _MemoryBackend:
         with self._l:
             for k in keys:
                 self._data.pop(k, None)
+
+    def delete_pattern(self, pattern):
+        """在一次锁区间内删除匹配项，返回尚未过期的键数。"""
+        with self._l:
+            now = time.time()
+            keys = []
+            deleted = 0
+            for key, (_, exp) in self._data.items():
+                if not _match(pattern, key):
+                    continue
+                keys.append(key)
+                if not exp or exp >= now:
+                    deleted += 1
+            for key in keys:
+                self._data.pop(key, None)
+        return deleted
 
     def exists(self, key):
         return 1 if self.get(key) is not None else 0
@@ -179,6 +197,19 @@ class _ProxyBackend:
             except Exception:
                 self._memory.delete(k)
 
+    def delete_pattern(self, pattern):
+        """优先让 LB 在服务端匹配并批量删除，兼容旧版 LB 的 keys+delete。"""
+        try:
+            return int(self._call("delete_pattern", None, pattern) or 0)
+        except Exception:
+            try:
+                keys = self.keys(pattern)
+                if keys:
+                    self.delete(*keys)
+                return len(keys)
+            except Exception:
+                return 0
+
     def exists(self, key):
         try:
             return 1 if self._call("exists", key) else 0
@@ -284,6 +315,33 @@ class CacheStore:
     def delete(self, *keys):
         self._backend().delete(*keys)
 
+    def delete_pattern(self, pattern, batch_size=500):
+        """按 glob 删除缓存；Redis 用 SCAN 分批删，避免阻塞式 KEYS。"""
+        batch_size = max(1, int(batch_size))
+        backend = self._backend()
+        native = getattr(backend, "delete_pattern", None)
+        if callable(native):
+            return int(native(pattern) or 0)
+
+        scan_iter = getattr(backend, "scan_iter", None)
+        if callable(scan_iter):
+            deleted = 0
+            batch = []
+            for key in scan_iter(match=pattern, count=batch_size):
+                batch.append(key)
+                if len(batch) >= batch_size:
+                    deleted += int(backend.delete(*batch) or 0)
+                    batch.clear()
+            if batch:
+                deleted += int(backend.delete(*batch) or 0)
+            return deleted
+
+        # 兼容不支持 SCAN 的第三方/测试后端。
+        keys = backend.keys(pattern)
+        if keys:
+            backend.delete(*keys)
+        return len(keys or [])
+
     def exists(self, key):
         return self._backend().exists(key)
 
@@ -341,20 +399,12 @@ def cache_get_json(key: str):
 
 
 def cache_delete_pattern(pattern: str) -> int:
-    """按 glob 模式批量删除缓存键（memory / proxy 后端均支持）。返回删除条数。"""
+    """按 glob 模式批量删除缓存键，尽量使用后端原生扫描/批量删除。"""
     try:
-        keys = _store.keys(pattern)
+        return _store.delete_pattern(pattern)
     except Exception as e:
-        logger.warning(f"Cache: keys({pattern}) 失败：{e}")
+        logger.warning(f"Cache: delete_pattern({pattern}) 失败：{e}")
         return 0
-    if not keys:
-        return 0
-    try:
-        _store.delete(*keys)
-    except Exception as e:
-        logger.warning(f"Cache: delete({pattern}) 失败：{e}")
-        return 0
-    return len(keys)
 
 
 # --------------------------------------------------------------------------- #
@@ -370,6 +420,8 @@ def _serve_cache_op(op, key, value, ttl):
     if op == "delete":
         LB_CACHE.delete(key)
         return True
+    if op == "delete_pattern":
+        return LB_CACHE.delete_pattern(value or "*")
     if op == "exists":
         return LB_CACHE.exists(key) == 1
     if op == "incr":

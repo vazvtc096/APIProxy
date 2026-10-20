@@ -224,7 +224,7 @@ def is_cloudflare_request() -> bool:
         return True
     if CLOUDFLARE_TRUSTED == "false":
         return False
-    return is_cloudflare_ip(request.remote_addr or "")
+    return _is_cloudflare_trusted_remote(request.remote_addr or "")
 
 
 def get_client_ip() -> str:
@@ -289,22 +289,31 @@ def _pick_proxy_ip(headers, remote: str) -> str:
     return remote or "unknown"
 
 
-def _resolve_client_ip() -> str:
-    """实际解析逻辑（由 get_client_ip 包裹请求级缓存）。
+def _is_cloudflare_trusted_remote(remote: str) -> bool:
+    """与 is_cloudflare_request() 同语义，但作用于给定 remote（上下文无关核心）。"""
+    if CLOUDFLARE_TRUSTED == "true":
+        return True
+    if CLOUDFLARE_TRUSTED == "false":
+        return False
+    return is_cloudflare_ip(remote)
+
+
+def _resolve_client_ip_core(headers, remote: str) -> str:
+    """客户端 IP 解析核心（上下文无关，HTTP / WebSocket 复用）。
 
     安全核心：客户端可控头（CF-Connecting-IP / X-Forwarded-For / X-Real-IP）
-    仅当请求来自【本机回环】这一可信代理时才解析。历史版本曾对一切来源取
-    XFF 最左项——任何直连/经隧道的攻击者带一个伪造 XFF 就能冒充任意 IP
-    （限流、封禁、ip_audit 的 IP 绑定全部失效），已修复。
+    仅当请求来自【CF 官方网段或本机回环】这一可信代理时才解析。历史版本曾对
+    一切来源取 XFF 最左项——任何直连/经隧道的攻击者带一个伪造 XFF 就能冒充
+    任意 IP（限流、封禁、ip_audit 的 IP 绑定全部失效），已修复。
     """
-    remote = request.remote_addr or ""
+    remote = remote or ""
 
-    if is_cloudflare_request():
+    if _is_cloudflare_trusted_remote(remote):
         # remote 落在 CF 官方网段：CF 头权威
-        cf_ip = (request.headers.get("CF-Connecting-IP") or "").strip()
+        cf_ip = (headers.get("CF-Connecting-IP") or "").strip()
         if cf_ip:
             return cf_ip
-        return _pick_proxy_ip(request.headers, remote)
+        return _pick_proxy_ip(headers, remote)
 
     # 本机回环 = 唯一可信代理链路（cloudflared / tls_front 都从 127.0.0.1 连入）
     try:
@@ -312,10 +321,24 @@ def _resolve_client_ip() -> str:
     except ValueError:
         raddr = None
     if raddr is not None and raddr.is_loopback:
-        return _pick_proxy_ip(request.headers, remote)
+        return _pick_proxy_ip(headers, remote)
 
     # 其余一切来源（公网直连 / 局域网直连）：客户端可控头一律无视
     return remote or "unknown"
+
+
+def _resolve_client_ip() -> str:
+    return _resolve_client_ip_core(request.headers, request.remote_addr or "")
+
+
+def get_client_ip_ws() -> str:
+    """WebSocket 上下文版 get_client_ip（websocket 路由内无 request 绑定）。"""
+    try:
+        from quart import websocket as _ws
+        return _resolve_client_ip_core(_ws.headers, _ws.remote_addr or "")
+    except RuntimeError:
+        # 无 WS 上下文（理论上不会发生）——退化为不解析任何客户端可控头
+        return "unknown"
 
 
 def is_loopback_client() -> bool:

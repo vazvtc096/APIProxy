@@ -9,6 +9,7 @@
 """
 import logging
 import asyncio
+import random
 import time
 from openai import AsyncOpenAI
 
@@ -150,6 +151,32 @@ def get_client(name: str):
     return _CLIENTS.get(name)
 
 
+def ensure_upstream_columns():
+    """幂等补列：upstreams.weight（渠道权重，0 = 不参与调度，默认 1）。
+
+    存量库由 Alembic 0008 迁移补列；此处兜底覆盖「未跑迁移直接启动」的场景。
+    """
+    try:
+        from . import db
+        conn = db.get_conn()
+        try:
+            if db.is_postgres():
+                conn.set_autocommit(True)
+            cur = conn.cursor()
+            try:
+                cur.execute("ALTER TABLE upstreams ADD COLUMN weight INTEGER DEFAULT 1")
+            except Exception:
+                pass
+            try:
+                conn.commit()
+            except Exception:
+                pass
+        finally:
+            conn.close()
+    except Exception as e:
+        logging.debug(f"ensure_upstream_columns skipped: {e}")
+
+
 def upstream_models(name: str):
     """该上游已知的模型目录（set/list）；目录未知返回 None"""
     return _UPSTREAM_MODELS.get(name)
@@ -160,6 +187,9 @@ def iter_candidates(model: str, requested_name: str = None) -> list:
 
     过滤规则与 select_upstream 一致：启用 + 未禁用该模型 +（已知目录则须包含该模型）。
     供 select_upstream 与 routing.build_chain（负载均衡/故障转移）复用。
+
+    渠道权重（对齐 NewAPI）：同一 priority 内按 weight 加权随机排序，
+    权重 0 的渠道只在同优先级全部为 0 时兜底参与（避免整组不可用）。
     """
     candidates = []
     for u in configs.UPSTREAMS:
@@ -175,9 +205,45 @@ def iter_candidates(model: str, requested_name: str = None) -> list:
             continue
         client = pick_client(u["name"])
         if client is not None:
-            candidates.append((client, u["name"], u.get("priority", 0)))
-    candidates.sort(key=lambda x: x[2])
-    return candidates
+            candidates.append((client, u["name"], u.get("priority", 0),
+                               int(u.get("weight", 1) or 0)))
+    return _weighted_order(candidates)
+
+
+def _weighted_order(items: list) -> list:
+    """优先级为第一序，同优先级内按权重加权随机排序。
+
+    items: [(client, name, priority, weight), ...]
+    返回 [(client, name, priority), ...]。
+    加权随机只影响「同一优先级的尝试顺序」，不改变跨优先级的主备关系：
+    高优先级渠道仍然先试，失败后才落到低优先级（故障转移语义不变）。
+    """
+    groups = {}
+    for it in items:
+        groups.setdefault(it[2], []).append(it)
+    out = []
+    for prio in sorted(groups):
+        pool = list(groups[prio])
+        positive = [x for x in pool if x[3] > 0]
+        # 权重 0 = 不参与调度；整组都是 0 时退化为等概率，避免无渠道可用
+        candidates = positive if positive else pool
+        weighted = bool(positive)
+        while candidates:
+            if weighted:
+                total = sum(x[3] for x in candidates)
+                r = random.uniform(0, total)
+                acc = 0.0
+                idx = len(candidates) - 1
+                for i, x in enumerate(candidates):
+                    acc += x[3]
+                    if r <= acc:
+                        idx = i
+                        break
+            else:
+                idx = random.randrange(len(candidates))
+            chosen = candidates.pop(idx)
+            out.append((chosen[0], chosen[1], chosen[2]))
+    return out
 
 
 def select_upstream(model: str, requested_name: str = None):
@@ -290,13 +356,14 @@ def reload_upstreams_from_db():
     返回加载到的上游数量（-1 表示读取失败）。
     代理路径 select_upstream 遍历 configs.UPSTREAMS，故无需改动代理代码即可热更新。
     """
+    ensure_upstream_columns()
     try:
         from . import db
         conn = db.get_conn()
         try:
             cur = conn.cursor()
             cur.execute(
-                "SELECT name, base_url, api_key, api_keys, priority, enabled, disabled_models "
+                "SELECT name, base_url, api_key, api_keys, priority, weight, enabled, disabled_models "
                 "FROM upstreams ORDER BY priority ASC, name ASC"
             )
             rows = cur.fetchall()
@@ -329,6 +396,7 @@ def reload_upstreams_from_db():
             "api_key": r["api_key"] or "",
             "api_keys": extra_keys,
             "priority": int(r["priority"] if r["priority"] is not None else 100),
+            "weight": max(0, int((r["weight"] if "weight" in r.keys() and r["weight"] is not None else 1))),
             "enabled": bool(int(r["enabled"] if r["enabled"] is not None else 1)),
             "disabled_models": disabled,
         })

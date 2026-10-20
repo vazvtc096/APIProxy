@@ -69,57 +69,57 @@
 </style>
 <aside class="sidebar">
     <div class="sidebar-pw-banner" id="pwBanner">
-        出于安全考虑，请先<a href="/settings?pw=1">修改初始密码</a>后再继续操作。
+        {{ t('sidebar.password_banner')|safe }}
     </div>
     <!-- 固定区：主要功能（不折叠） -->
     <div class="sidebar-section sidebar-pinned">
-        <div class="sidebar-section-title">主菜单</div>
+        <div class="sidebar-section-title">{{ t('sidebar.main') }}</div>
         <a href="/dashboard" class="sidebar-item {% if active_page == 'dashboard' %}active{% endif %}" data-page="overview">
-            <i class="bi bi-speedometer2"></i><span>概览</span>
+            <i class="bi bi-speedometer2"></i><span>{{ t('sidebar.overview') }}</span>
         </a>
         <a href="/dashboard/apikeys" class="sidebar-item {% if active_page == 'apikeys' %}active{% endif %}" data-page="apikeys">
             <i class="bi bi-key"></i><span>API Keys</span>
         </a>
         <a href="/dashboard/usage" class="sidebar-item {% if active_page == 'usage' %}active{% endif %}" data-page="usage">
-            <i class="bi bi-bar-chart"></i><span>使用统计</span>
+            <i class="bi bi-bar-chart"></i><span>{{ t('sidebar.usage') }}</span>
         </a>
         <a href="/dashboard/recharge" class="sidebar-item {% if active_page == 'recharge' %}active{% endif %}" data-page="recharge">
-            <i class="bi bi-credit-card"></i><span>充值</span>
+            <i class="bi bi-credit-card"></i><span>{{ t('sidebar.recharge') }}</span>
         </a>
         <a href="/playground" class="sidebar-item {% if active_page == 'playground' %}active{% endif %}">
-            <i class="bi bi-robot"></i><span>调用模型</span>
+            <i class="bi bi-robot"></i><span>{{ t('sidebar.playground') }}</span>
         </a>
     </div>
 
     <!-- 可折叠组：社交 -->
     <div class="sidebar-section sidebar-group" data-group="social">
         <button type="button" class="sidebar-group-title" data-action="toggleSidebarGroup" data-args="social">
-            <span>社交</span><i class="bi bi-chevron-down group-arrow"></i>
+            <span>{{ t('sidebar.social') }}</span><i class="bi bi-chevron-down group-arrow"></i>
         </button>
         <div class="sidebar-group-body">
         <a href="/social" class="sidebar-item {% if active_page == 'social' %}active{% endif %}">
-            <i class="bi bi-grid"></i><span>帖子广场</span>
+            <i class="bi bi-grid"></i><span>{{ t('nav.posts') }}</span>
         </a>
             <a href="/social/collections" class="sidebar-item {% if active_page == 'collections' %}active{% endif %}">
-                <i class="bi bi-bookmark"></i><span>收藏</span>
+                <i class="bi bi-bookmark"></i><span>{{ t('sidebar.collections') }}</span>
             </a>
             <a href="/social/friends" class="sidebar-item {% if active_page == 'friends' %}active{% endif %}">
-                <i class="bi bi-people"></i><span>好友</span>
+                <i class="bi bi-people"></i><span>{{ t('nav.friends') }}</span>
                 <span class="sidebar-badge" data-unread="friends" style="display:none;">0</span>
             </a>
             <a href="/social/friends/requests" class="sidebar-item {% if active_page == 'friend_requests' %}active{% endif %}">
-                <i class="bi bi-person-plus"></i><span>好友请求</span>
+                <i class="bi bi-person-plus"></i><span>{{ t('sidebar.friend_requests') }}</span>
                 <span class="sidebar-badge" data-unread="friends" style="display:none;">0</span>
             </a>
             <a href="/social/chat" class="sidebar-item {% if active_page == 'chat' %}active{% endif %}">
-                <i class="bi bi-chat-dots"></i><span>消息</span>
+                <i class="bi bi-chat-dots"></i><span>{{ t('nav.messages') }}</span>
                 <span class="sidebar-badge" data-unread="chat" style="display:none;">0</span>
             </a>
             <a href="/social/transfer" class="sidebar-item {% if active_page == 'transfer' %}active{% endif %}">
-                <i class="bi bi-arrow-left-right"></i><span>转账</span>
+                <i class="bi bi-arrow-left-right"></i><span>{{ t('sidebar.transfer') }}</span>
             </a>
             <a href="/social/transactions" class="sidebar-item {% if active_page == 'transactions' %}active{% endif %}">
-                <i class="bi bi-receipt"></i><span>交易记录</span>
+                <i class="bi bi-receipt"></i><span>{{ t('sidebar.transactions') }}</span>
             </a>
         </div>
     </div>
@@ -127,57 +127,57 @@
     <!-- 可折叠组：管理（仅管理员可见） -->
     <div class="sidebar-section sidebar-group" id="adminSection" data-group="admin" style="display:none;">
         <button type="button" class="sidebar-group-title" data-action="toggleSidebarGroup" data-args="admin">
-            <span>管理</span><i class="bi bi-chevron-down group-arrow"></i>
+            <span>{{ t('sidebar.admin') }}</span><i class="bi bi-chevron-down group-arrow"></i>
         </button>
         <div class="sidebar-group-body">
             <a href="/dashboard/admin" class="sidebar-item {% if active_page == 'admin' %}active{% endif %}" data-page="admin">
-                <i class="bi bi-shield-check"></i><span>充值审核</span>
+                <i class="bi bi-shield-check"></i><span>{{ t('sidebar.recharge_audit') }}</span>
                 <span class="sidebar-badge" id="pendingCount" style="display:none;">0</span>
             </a>
             <a href="/admin/posts" class="sidebar-item {% if active_page == 'posts' %}active{% endif %}">
-                <i class="bi bi-file-post"></i><span>帖子审核</span>
+                <i class="bi bi-file-post"></i><span>{{ t('sidebar.post_audit') }}</span>
             </a>
             <a href="/dashboard/users" class="sidebar-item {% if active_page == 'users' %}active{% endif %}" data-page="users">
-                <i class="bi bi-people"></i><span>用户管理</span>
+                <i class="bi bi-people"></i><span>{{ t('sidebar.users') }}</span>
             </a>
             <a href="/dashboard/stats" class="sidebar-item {% if active_page == 'stats' %}active{% endif %}" data-page="stats">
-                <i class="bi bi-graph-up"></i><span>数据统计</span>
+                <i class="bi bi-graph-up"></i><span>{{ t('sidebar.stats') }}</span>
             </a>
             <a href="/admin/pricing" class="sidebar-item {% if active_page == 'pricing' %}active{% endif %}">
-                <i class="bi bi-cash-coin"></i><span>计费规则</span>
+                <i class="bi bi-cash-coin"></i><span>{{ t('sidebar.billing_rules') }}</span>
             </a>
             <a href="/admin/redeem" class="sidebar-item {% if active_page == 'redeem' %}active{% endif %}">
-                <i class="bi bi-ticket-perforated"></i><span>兑换码</span>
+                <i class="bi bi-ticket-perforated"></i><span>{{ t('sidebar.redeem') }}</span>
             </a>
             <a href="/admin/playground" class="sidebar-item {% if active_page == 'playground-builder' %}active{% endif %}">
-                <i class="bi bi-braces"></i><span>请求构建器</span>
+                <i class="bi bi-braces"></i><span>{{ t('sidebar.request_builder') }}</span>
             </a>
             <a href="/dashboard/routing" class="sidebar-item {% if active_page == 'routing' %}active{% endif %}" data-page="routing">
-                <i class="bi bi-diagram-3"></i><span>模型路由</span>
+                <i class="bi bi-diagram-3"></i><span>{{ t('sidebar.model_routing') }}</span>
             </a>
             <a href="/admin/bans" class="sidebar-item {% if active_page == 'bans' %}active{% endif %}">
-                <i class="bi bi-slash-circle"></i><span>封禁管理</span>
+                <i class="bi bi-slash-circle"></i><span>{{ t('sidebar.bans') }}</span>
             </a>
             <a href="/admin/ip-audit" class="sidebar-item {% if active_page == 'ip-audit' %}active{% endif %}">
-                <i class="bi bi-shield-lock"></i><span>IP 访问审计</span>
+                <i class="bi bi-shield-lock"></i><span>{{ t('sidebar.ip_audit') }}</span>
             </a>
             <a href="/admin/announcements" class="sidebar-item {% if active_page == 'announcements' %}active{% endif %}">
-                <i class="bi bi-megaphone"></i><span>公告管理</span>
+                <i class="bi bi-megaphone"></i><span>{{ t('sidebar.announcements') }}</span>
             </a>
             <a href="/admin/hooks" class="sidebar-item {% if active_page == 'hooks' %}active{% endif %}">
-                <i class="bi bi-link-45deg"></i><span>钩子管理</span>
+                <i class="bi bi-link-45deg"></i><span>{{ t('sidebar.hooks') }}</span>
             </a>
             <a href="/admin/settings" class="sidebar-item {% if active_page == 'ops-settings' %}active{% endif %}">
-                <i class="bi bi-sliders"></i><span>系统设置</span>
+                <i class="bi bi-sliders"></i><span>{{ t('sidebar.system_settings') }}</span>
             </a>
             <a href="/admin/audit" class="sidebar-item {% if active_page == 'audit' %}active{% endif %}">
-                <i class="bi bi-journal-text"></i><span>审计日志</span>
+                <i class="bi bi-journal-text"></i><span>{{ t('sidebar.audit_log') }}</span>
             </a>
             <a href="/admin/tasks" class="sidebar-item {% if active_page == 'tasks' %}active{% endif %}">
-                <i class="bi bi-clock-history"></i><span>定时任务</span>
+                <i class="bi bi-clock-history"></i><span>{{ t('sidebar.scheduled_tasks') }}</span>
             </a>
             <a href="/dashboard/upstreams" class="sidebar-item {% if active_page == 'upstreams' %}active{% endif %}" data-page="upstreams">
-                <i class="bi bi-hdd-network"></i><span>上游管理</span>
+                <i class="bi bi-hdd-network"></i><span>{{ t('sidebar.upstreams') }}</span>
             </a>
         </div>
     </div>
@@ -185,20 +185,20 @@
     <!-- 可折叠组：其他 -->
     <div class="sidebar-section sidebar-group" data-group="other">
         <button type="button" class="sidebar-group-title" data-action="toggleSidebarGroup" data-args="other">
-            <span>其他</span><i class="bi bi-chevron-down group-arrow"></i>
+            <span>{{ t('sidebar.others') }}</span><i class="bi bi-chevron-down group-arrow"></i>
         </button>
         <div class="sidebar-group-body">
             <a href="/dashboard/model-prices" class="sidebar-item {% if active_page == 'model-prices' %}active{% endif %}" data-page="model-prices">
-                <i class="bi bi-tags"></i><span>模型价格</span>
+                <i class="bi bi-tags"></i><span>{{ t('sidebar.model_prices') }}</span>
             </a>
             <a href="/docs/api" class="sidebar-item" target="_blank" rel="noopener">
-                <i class="bi bi-book"></i><span>API 文档</span>
+                <i class="bi bi-book"></i><span>{{ t('sidebar.api_docs') }}</span>
             </a>
             <a href="/settings" class="sidebar-item {% if active_page == 'settings' %}active{% endif %}">
-                <i class="bi bi-gear"></i><span>设置</span>
+                <i class="bi bi-gear"></i><span>{{ t('nav.settings') }}</span>
             </a>
             <a href="/dashboard/models" class="sidebar-item {% if active_page == 'models' %}active{% endif %}" data-page="models">
-                <i class="bi bi-cpu"></i><span>可用模型</span>
+                <i class="bi bi-cpu"></i><span>{{ t('sidebar.available_models') }}</span>
             </a>
         </div>
     </div>

@@ -313,7 +313,11 @@ class APIKey:
 
     @staticmethod
     def _get_user_by_apikey(apikey: str) -> dict | None:
-        """通过 API Key 查找用户（优先走索引表，避免全表扫描；回退兼容旧数据）"""
+        """通过 API Key 查找用户（索引表 O(1)；旧数据全表扫描回退 + 自愈回填）
+
+        索引表缺失旧 key 时回退全表扫描，命中后把该 key 回填进索引表，
+        使回退路径随存量数据迁移自然消亡（不会反复全表扫描同一把 key）。
+        """
         if not isinstance(apikey, str):
             return None
         apikey_hash = _hash_apikey(apikey)
@@ -331,7 +335,7 @@ class APIKey:
                     return dict(row)
         except Exception:
             pass
-        # 回退：兼容尚未迁移的旧数据（全表扫描）
+        # 回退：全表扫描兼容尚未迁移的旧数据；命中后自愈回填索引表
         conn = _get_conn()
         with conn:
             cursor = conn.cursor()
@@ -341,6 +345,18 @@ class APIKey:
             apikeys_str = row['apikeys'] or ''
             apikeys = apikeys_str.split(',') if apikeys_str else []
             if apikey in apikeys:
+                # 自愈：回填索引表（幂等 INSERT OR IGNORE；失败不影响本次认证）
+                try:
+                    conn = _get_conn()
+                    with conn:
+                        cursor = conn.cursor()
+                        cursor.execute(
+                            "INSERT OR IGNORE INTO apikeys (apikey_hash, owner_name, owner_uid) VALUES (?, ?, ?)",
+                            (apikey_hash, row['user_name'], dict(row).get('uid'))
+                        )
+                        conn.commit()
+                except Exception:
+                    pass
                 return dict(row)
         return None
 

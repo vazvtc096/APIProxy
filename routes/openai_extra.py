@@ -173,6 +173,27 @@ async def videos_generations_api():
     return err if err else (jsonify(result), 200)
 
 
+@openai_extra_bp.route('/v1/moderations', methods=['POST'])
+async def moderations_api():
+    """内容审核（OpenAI Moderations 兼容）：{model, input}"""
+    allowed, _ = _check_rate_limit('chat')
+    if not allowed:
+        return jsonify({'error': 'Rate limit exceeded, please slow down'}), 429
+    api_key_obj, err = await _authenticate()
+    if err:
+        return err
+    req_data = await request.get_json() or {}
+    if not req_data.get('model'):
+        return jsonify({'error': 'model is required'}), 400
+    if req_data.get('input') in (None, '', []):
+        return jsonify({'error': 'input is required'}), 400
+    mult, _kh, err = await _precheck_owner(api_key_obj.owner, req_data['model'])
+    if err:
+        return err
+    result, err = await _submit(req_data, 'moderations', api_key_obj, mult, _kh)
+    return err if err else (jsonify(result), 200)
+
+
 @openai_extra_bp.route('/v1/rerank', methods=['POST'])
 async def rerank_api():
     """Cohere/Jina 兼容 rerank：{model, query, documents:[...], top_n}"""
@@ -194,55 +215,97 @@ async def rerank_api():
     return err if err else (jsonify(result), 200)
 
 
-async def _audio_transcriptions():
+async def _submit_upload(kind: str, form, files, file_fields: dict):
+    """multipart 上传类端点统一提交（音频转写/翻译、图像编辑）。
+
+    file_fields: {表单字段名: 是否必填}，如 {'file': True} / {'image': True, 'mask': False}；
+    第一个字段作为主文件（按字节数计价的音频端点用它）。
+    返回 (result, None) 或 (None, (resp, status))。
+    """
     allowed, _ = _check_rate_limit('chat')
     if not allowed:
-        return jsonify({'error': 'Rate limit exceeded, please slow down'}), 429
+        return None, (jsonify({'error': 'Rate limit exceeded, please slow down'}), 429)
     api_key_obj, err = await _authenticate()
     if err:
-        return err
-    form = await request.form
-    files = await request.files
-    upload = files.get('file')
-    model = form.get('model')
+        return None, err
+    model = (form.get('model') or '').strip()
     if not model:
-        return jsonify({'error': 'model is required'}), 400
-    if upload is None:
-        return jsonify({'error': 'file is required'}), 400
+        return None, (jsonify({'error': 'model is required'}), 400)
+    uploads = {}
+    for field, required in file_fields.items():
+        up = files.get(field)
+        if up is None:
+            if required:
+                return None, (jsonify({'error': f'{field} is required'}), 400)
+            continue
+        uploads[field] = up
     mult, _kh, err = await _precheck_owner(api_key_obj.owner, model)
     if err:
-        return err
-    data = upload.read()
-    filename = upload.filename or 'audio.wav'
-    content_type = upload.content_type or 'application/octet-stream'
-    payload = {k: v for k, v in form.items() if k not in ('model', 'file')}
+        return None, err
+    payload = {k: v for k, v in form.items() if k not in ('model', *file_fields.keys())}
+
+    primary = next(iter(file_fields))
+    up = uploads[primary]
+    data = up.read()
     queue = await task_manager.get_queue(api_key_obj.owner)
     future = asyncio.Future()
     task_data = {
-        'kind': 'audio_transcriptions',
+        'kind': kind,
         'stream': False,
         'future': future,
         'apikey_obj': api_key_obj,
         'payload': payload,
         'price_multiplier': mult,
         'key_hash': _kh,
-        'file': (filename, data, content_type),
+        'file': (up.filename or 'upload.bin', data,
+                 up.content_type or 'application/octet-stream'),
         'file_bytes': data,
     }
+    extra = {}
+    for field, u in uploads.items():
+        if field == primary:
+            continue
+        extra[field] = (u.filename or field, u.read(),
+                        u.content_type or 'application/octet-stream')
+    if extra:
+        task_data['files'] = extra
     await queue.put(task_data)
     try:
-        result = await future
-        return jsonify(result), 200
+        return await future, None
     except ValueError as e:
-        return jsonify({'error': str(e)}), 400
+        return None, (jsonify({'error': str(e)}), 400)
     except Exception as e:
-        logging.error(f"audio_transcriptions error for user {api_key_obj.owner}: {e}")
-        return jsonify({'error': 'Service temporarily unavailable, please try again later'}), 500
+        logging.error(f"{kind} API error for user {api_key_obj.owner}: {e}")
+        return None, (jsonify({'error': 'Service temporarily unavailable, please try again later'}), 500)
 
 
 @openai_extra_bp.route('/v1/audio/transcriptions', methods=['POST'])
 async def audio_transcriptions_api():
-    return await _audio_transcriptions()
+    form = await request.form
+    files = await request.files
+    result, err = await _submit_upload('audio_transcriptions', form, files, {'file': True})
+    return err if err else (jsonify(result), 200)
+
+
+@openai_extra_bp.route('/v1/audio/translations', methods=['POST'])
+async def audio_translations_api():
+    """音频翻译（OpenAI 兼容）：把非英语音频转写并翻译成英文。"""
+    form = await request.form
+    files = await request.files
+    result, err = await _submit_upload('audio_translations', form, files, {'file': True})
+    return err if err else (jsonify(result), 200)
+
+
+@openai_extra_bp.route('/v1/images/edits', methods=['POST'])
+async def images_edits_api():
+    """图像编辑（OpenAI 兼容）：multipart，image 必填，mask 可选，prompt 必填。"""
+    form = await request.form
+    files = await request.files
+    if not (form.get('prompt') or '').strip():
+        return jsonify({'error': 'prompt is required'}), 400
+    result, err = await _submit_upload(
+        'images_edits', form, files, {'image': True, 'mask': False})
+    return err if err else (jsonify(result), 200)
 
 
 @openai_extra_bp.route('/v1/audio/speech', methods=['POST'])

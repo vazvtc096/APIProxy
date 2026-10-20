@@ -1251,7 +1251,13 @@ def register_middleware(app):
             meta = ('<meta name="csrf-token" content="' + token + '">'
                     + '\n  <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">'
                     + '\n  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64 128x128 256x256">')
-            head_extra = (_THEME_BOOTSTRAP_JS + _PROGRESS_HTML).replace(
+            # i18n 桥：把 js.* 文案与当前语言下发给前端（早于页面脚本同步执行）
+            try:
+                from ..i18n import bridge_script as _i18n_bridge
+                _i18n_html = _i18n_bridge(nonce)
+            except Exception:  # i18n 失败不影响页面渲染
+                _i18n_html = ""
+            head_extra = (_i18n_html + _THEME_BOOTSTRAP_JS + _PROGRESS_HTML).replace(
                 '<script>', '<script nonce="' + nonce + '">'
             ).replace(
                 '<style>', '<style nonce="' + nonce + '">'

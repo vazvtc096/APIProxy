@@ -28,6 +28,9 @@ admin_bp = Blueprint('admin', __name__)
 
 # 噪音端点不落库（playground 的测试请求等）
 _AUDIT_SKIP_PREFIXES = ('/api/admin/playground', '/api/admin/health-probe-test')
+# 后缀豁免：渠道连通性测试等（POST 但属探测性质，不产生管理审计噪音；
+# 用后缀而非前缀避免把 /api/admin/upstreams 下的 CRUD 误豁免）
+_AUDIT_SKIP_SUFFIXES = ('/test',)
 _AUDIT_REDACT_SUBSTR = ('password', 'secret', 'token', 'key', 'credential', 'pass')
 
 
@@ -62,6 +65,8 @@ async def _audit_admin_write(response):
         if not p.startswith('/api/'):
             return response  # 页面渲染不算操作
         if any(p.startswith(x) for x in _AUDIT_SKIP_PREFIXES):
+            return response
+        if any(p.endswith(x) for x in _AUDIT_SKIP_SUFFIXES):
             return response
         from .. import audit_server
         summary = ''
@@ -1713,6 +1718,7 @@ async def api_admin_upstream_health():
     from .. import routing as _rt
     from .. import configs as _cfg
     return jsonify({'health': _rt.health_snapshot(),
+                    'affinity': _rt.affinity_snapshot(),
                     'config': _cfg.UPSTREAM_HEALTH})
 
 
@@ -1903,7 +1909,7 @@ async def api_admin_list_upstreams():
     if err:
         return err
     rows = await async_db_query(
-        "SELECT name, base_url, api_key, api_keys, priority, enabled, disabled_models FROM upstreams ORDER BY priority ASC, name ASC"
+        "SELECT name, base_url, api_key, api_keys, priority, weight, enabled, disabled_models FROM upstreams ORDER BY priority ASC, name ASC"
     )
     out = []
     for r in (rows or []):
@@ -1923,6 +1929,7 @@ async def api_admin_list_upstreams():
             'api_keys': extra_list,
             'api_keys_masked': [_mask(x) for x in extra_list],
             'priority': r['priority'],
+            'weight': (r['weight'] if 'weight' in r.keys() and r['weight'] is not None else 1),
             'enabled': bool(r['enabled']),
             'disabled_models': [x for x in (r['disabled_models'] or '').split(',') if x.strip()],
         })
@@ -1942,8 +1949,8 @@ async def api_admin_create_upstream():
     if e:
         return jsonify({'error': e}), 400
     await async_db_query(
-        "INSERT OR REPLACE INTO upstreams (name, base_url, api_key, api_keys, priority, enabled, disabled_models) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (ups['name'], ups['base_url'], ups['api_key'], ups.get('api_keys', ''), ups['priority'], 1 if ups['enabled'] else 0, ups['disabled_models'])
+        "INSERT OR REPLACE INTO upstreams (name, base_url, api_key, api_keys, priority, weight, enabled, disabled_models) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (ups['name'], ups['base_url'], ups['api_key'], ups.get('api_keys', ''), ups['priority'], ups.get('weight', 1), 1 if ups['enabled'] else 0, ups['disabled_models'])
     )
     await asyncio.to_thread(upstreams.reload_upstreams_from_db)
     return jsonify({'ok': True, 'upstream': ups}), 200
@@ -1958,7 +1965,7 @@ async def api_admin_update_upstream(name):
     data = await request.get_json() or {}
     if not data:
         return jsonify({'error': 'Invalid JSON'}), 400
-    existing = await async_db_query("SELECT name, base_url, api_key, api_keys, priority, enabled, disabled_models FROM upstreams WHERE name = ?", (name,))
+    existing = await async_db_query("SELECT name, base_url, api_key, api_keys, priority, weight, enabled, disabled_models FROM upstreams WHERE name = ?", (name,))
     if not existing:
         return jsonify({'error': 'upstream not found'}), 404
     cur = existing[0]
@@ -1970,6 +1977,11 @@ async def api_admin_update_upstream(name):
         priority = int(data.get('priority', cur['priority'] if cur['priority'] is not None else 100))
     except (TypeError, ValueError):
         return jsonify({'error': 'priority must be an integer'}), 400
+    try:
+        weight = int(data.get('weight', (cur['weight'] if 'weight' in cur.keys() and cur['weight'] is not None else 1)))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'weight must be an integer'}), 400
+    weight = max(0, weight)
     enabled = data.get('enabled', bool(cur['enabled']) if cur['enabled'] is not None else True)
     dm = data.get('disabled_models')
     if dm is None:
@@ -1994,12 +2006,13 @@ async def api_admin_update_upstream(name):
     if not base_url or not api_key:
         return jsonify({'error': 'base_url and api_key are required'}), 400
     await async_db_query(
-        "UPDATE upstreams SET name=?, base_url=?, api_key=?, api_keys=?, priority=?, enabled=?, disabled_models=? WHERE name=?",
-        (new_name, base_url, api_key, ak or '', priority, 1 if enabled else 0, dm, name)
+        "UPDATE upstreams SET name=?, base_url=?, api_key=?, api_keys=?, priority=?, weight=?, enabled=?, disabled_models=? WHERE name=?",
+        (new_name, base_url, api_key, ak or '', priority, weight, 1 if enabled else 0, dm, name)
     )
     await asyncio.to_thread(upstreams.reload_upstreams_from_db)
     return jsonify({'ok': True, 'upstream': {'name': new_name, 'base_url': base_url,
-                                             'priority': priority, 'enabled': enabled, 'disabled_models': dm}}), 200
+                                             'priority': priority, 'weight': weight,
+                                             'enabled': enabled, 'disabled_models': dm}}), 200
 
 
 
@@ -2014,6 +2027,108 @@ async def api_admin_delete_upstream(name):
     await async_db_query("DELETE FROM upstreams WHERE name = ?", (name,))
     await asyncio.to_thread(upstreams.reload_upstreams_from_db)
     return jsonify({'ok': True, 'deleted': name}), 200
+
+
+# ---------- 渠道连通性测试 / 余额查询（对齐 NewAPI 渠道管理）----------
+
+@admin_bp.route('/api/admin/upstreams/<name>/test', methods=['POST'])
+async def api_admin_test_upstream(name):
+    """对指定渠道发一次真实最小请求，返回连通性/延迟/响应摘要。
+
+    - 请求体可选 {model, prompt}；model 缺省取该渠道模型目录第一个。
+    - 结果同步进 routing 健康状态（成功清冷却、失败计一次失败）。
+    - 该端点列入审计噪音豁免（_AUDIT_SKIP_SUFFIXES），不产生管理审计噪音。
+    """
+    err = await _require_admin()
+    if err:
+        return err
+    from .. import routing as _routing
+    client = upstreams.get_client(name)
+    if client is None:
+        return jsonify({'ok': False, 'error': f'upstream "{name}" not found or disabled'}), 404
+
+    data = await request.get_json() or {}
+    prompt = (data.get('prompt') or 'ping').strip() or 'ping'
+    model = (data.get('model') or '').strip()
+    if not model:
+        cat = upstreams.upstream_models(name)
+        model = sorted(cat)[0] if cat else None
+    if not model:
+        return jsonify({'ok': False, 'error': '渠道模型目录未知，请在请求体中指定 model'}), 400
+
+    import time as _time
+    t0 = _time.perf_counter()
+    try:
+        resp = await asyncio.wait_for(
+            client.chat.completions.create(
+                model=model,
+                messages=[{'role': 'user', 'content': prompt}],
+                max_tokens=16,
+                timeout=30,
+            ), timeout=45)
+        latency_ms = round((_time.perf_counter() - t0) * 1000, 1)
+        upstreams.report_upstream_ok(client)
+        _routing.record_success(name, latency_ms)
+        snippet = ''
+        try:
+            snippet = (resp.choices[0].message.content or '')[:120]
+        except Exception:
+            pass
+        return jsonify({'ok': True, 'upstream': name, 'model': model,
+                        'latency_ms': latency_ms, 'content': snippet}), 200
+    except Exception as e:
+        latency_ms = round((_time.perf_counter() - t0) * 1000, 1)
+        _routing.record_failure(name)
+        upstreams.report_upstream_error(client, e)
+        return jsonify({'ok': False, 'upstream': name, 'model': model,
+                        'latency_ms': latency_ms, 'error': str(e)}), 200
+
+
+@admin_bp.route('/api/admin/upstreams/<name>/balance', methods=['GET'])
+async def api_admin_upstream_balance(name):
+    """查询上游账户余额（OpenAI /v1/dashboard/billing/subscription 兼容端点）。
+
+    依次尝试 base_url 的 /v1/dashboard/billing/subscription 与
+    /dashboard/billing/subscription（one-api/new-api 系中转普遍支持）；
+    原生不支持的上游返回 supported: false。
+    """
+    err = await _require_admin()
+    if err:
+        return err
+    rows = await async_db_query(
+        "SELECT name, base_url, api_key FROM upstreams WHERE name = ?", (name,))
+    if not rows:
+        return jsonify({'supported': False, 'error': f'upstream "{name}" not found'}), 404
+    base_url = (rows[0]['base_url'] or '').strip().rstrip('/')
+    api_key = (rows[0]['api_key'] or '').strip()
+    if not base_url or not api_key:
+        return jsonify({'supported': False, 'error': '渠道缺少 base_url 或 api_key'}), 400
+
+    import httpx
+    import time as _time
+    last_err = None
+    for path in ('/v1/dashboard/billing/subscription', '/dashboard/billing/subscription'):
+        url = base_url + path
+        t0 = _time.perf_counter()
+        try:
+            async with httpx.AsyncClient(timeout=15) as hc:
+                r = await hc.get(url, headers={'Authorization': f'Bearer {api_key}'})
+            latency_ms = round((_time.perf_counter() - t0) * 1000, 1)
+            if r.status_code == 200:
+                try:
+                    body = r.json()
+                except Exception:
+                    body = {'raw': r.text[:200]}
+                hard = body.get('hard_limit_usd')
+                soft = body.get('soft_limit_usd', hard)
+                return jsonify({'supported': True, 'upstream': name, 'endpoint': path,
+                                'balance': hard, 'soft_limit': soft,
+                                'latency_ms': latency_ms, 'raw': body}), 200
+            last_err = f'{path} -> HTTP {r.status_code}'
+        except Exception as e:
+            last_err = f'{path} -> {e}'
+    return jsonify({'supported': False, 'upstream': name,
+                    'error': f'上游不支持余额查询（{last_err}）'}), 200
 
 
 
@@ -2656,15 +2771,26 @@ async def admin_create_plan():
     feats = data.get('features')
     if isinstance(feats, list):
         feats = json.dumps(feats, ensure_ascii=False)
+    quota = round(max(0.0, float(data.get('quota', 0) or 0)), 6)
+    _base_args = (pid, data.get('name'), data.get('description', ''),
+                  float(data.get('price', 0)), int(data.get('period_days', 30)),
+                  feats or '[]', 1 if data.get('active', True) else 0)
     try:
         await async_db_query(
-            """INSERT INTO subscription_plans (id, name, description, price, period_days, features, active, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""",
+            """INSERT INTO subscription_plans (id, name, description, price, period_days, quota, features, active, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""",
             (pid, data.get('name'), data.get('description', ''),
              float(data.get('price', 0)), int(data.get('period_days', 30)),
-             feats or '[]', 1 if data.get('active', True) else 0))
-    except Exception as e:
-        return jsonify({'error': f'创建失败（id 可能已存在）：{e}'}), 400
+             quota, feats or '[]', 1 if data.get('active', True) else 0))
+    except Exception:
+        # 额度列不可用（老库缺列且补列失败）时降级为无额度套餐，不阻断建套餐
+        try:
+            await async_db_query(
+                """INSERT INTO subscription_plans (id, name, description, price, period_days, features, active, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""",
+                _base_args)
+        except Exception as e:
+            return jsonify({'error': f'创建失败（id 可能已存在）：{e}'}), 400
     return jsonify({'plan': await _subscription.get_plan(pid)}), 201
 
 
@@ -2675,11 +2801,19 @@ async def admin_update_plan(plan_id: str):
         return guard
     data = await request.get_json() or {}
     fields, params = [], []
-    for key in ('name', 'description', 'price', 'period_days', 'active'):
-        if key in data and data[key] is not None:
-            fields.append(f"{key} = ?")
-            params.append(data[key] if key not in ('price', 'period_days')
-                          else (float(data[key]) if key == 'price' else int(data[key])))
+    # 注意：'active' 必须留在白名单末尾 —— 下方用 fields[-1] 校正其 0/1 类型
+    for key in ('name', 'description', 'price', 'period_days', 'quota', 'active'):
+        if key not in data or data[key] is None:
+            continue
+        val = data[key]
+        if key == 'quota':
+            val = round(max(0.0, float(val)), 6)
+        elif key == 'price':
+            val = float(val)
+        elif key == 'period_days':
+            val = int(val)
+        fields.append(f"{key} = ?")
+        params.append(val)
     if 'active' in data:
         # 上面已处理为 0/1，确保类型
         fields[-1] = "active = ?"

@@ -9,6 +9,7 @@ from typing import Literal
 from . import db
 from . import configs
 from . import pricing
+from . import subscription
 from .apikey import generate_uid
 from .constants import CHAR_PRICE_LOOKUP, UNEXCEPT_CHAR
 from .core_db import _get_conn, async_db_query
@@ -99,6 +100,8 @@ async def async_db_update_balence(owner: str, new_balence: float):
 def _atomic_pre_deduct_balence(owner: str, amount: float) -> tuple[bool, float, str]:
     """事务中原子预扣费（BEGIN IMMEDIATE 锁定行），防止并发竞态超支
     返回: (success, current_balance, message)
+    - 先扣生效订阅的赠送额度，不足部分再扣余额
+      （额度扣减在同一事务内：余额不足回滚时额度一并回滚，不会白扣）
     - 检查当前余额，不足且不允许超支则拒绝
     - 超支超过限额则拒绝
     """
@@ -107,6 +110,8 @@ def _atomic_pre_deduct_balence(owner: str, amount: float) -> tuple[bool, float, 
     conn = _get_conn()
     try:
         db.begin_write(conn)
+        covered = subscription.consume_quota(owner, amount, conn=conn)
+        remain = round(amount - covered, 6)
         cur = conn.cursor()
         cur.execute(
             "SELECT balence, allow_overdraft, max_overdraft FROM users WHERE user_name = ?",
@@ -117,18 +122,22 @@ def _atomic_pre_deduct_balence(owner: str, amount: float) -> tuple[bool, float, 
             conn.rollback()
             return False, 0.0, "User not found"
         balence = float(row['balence'] or 0.0)
+        if remain <= 1e-9:
+            # 订阅额度已全额覆盖，不动余额
+            conn.commit()
+            return True, balence, "OK"
         allow_od = bool(row['allow_overdraft'])
         max_od = float(row['max_overdraft'] or 0.0)
-        new_balence = round(balence - amount, 6)
+        new_balence = round(balence - remain, 6)
         overdraft = max(0.0, -new_balence)
         # 不允许超支且结果负 → 拒绝
         if not allow_od and new_balence < 0:
             conn.rollback()
-            return False, balence, f"余额不足：需 {amount:.6f}，当前 {balence:.6f}"
+            return False, balence, f"余额不足：需 {remain:.6f}，当前 {balence:.6f}"
         # 超支超过限额 → 拒绝
         if overdraft > max_od + 1e-9:
             conn.rollback()
-            return False, balence, f"余额不足（超支超限）：需 {amount:.6f}，当前 {balence:.6f}，限额 {max_od:.6f}"
+            return False, balence, f"余额不足（超支超限）：需 {remain:.6f}，当前 {balence:.6f}，限额 {max_od:.6f}"
         cur.execute("UPDATE users SET balence = ? WHERE user_name = ?", (new_balence, owner))
         conn.commit()
         return True, new_balence, "OK"
@@ -145,12 +154,16 @@ def _atomic_pre_deduct_balence(owner: str, amount: float) -> tuple[bool, float, 
 def _atomic_force_deduct_balence(owner: str, amount: float) -> float:
     """事务中原子强制扣费（输出已产生，必须扣），BEGIN IMMEDIATE 锁定行
     返回扣费后的余额
+
+    先扣生效订阅的赠送额度，不足部分再从余额扣（额度与余额同一事务）。
     """
     if amount <= 0:
         return 0.0
     conn = _get_conn()
     try:
         db.begin_write(conn)
+        covered = subscription.consume_quota(owner, amount, conn=conn)
+        remain = round(amount - covered, 6)
         cur = conn.cursor()
         cur.execute("SELECT balence FROM users WHERE user_name = ?", (owner,))
         row = cur.fetchone()
@@ -158,8 +171,10 @@ def _atomic_force_deduct_balence(owner: str, amount: float) -> float:
             conn.rollback()
             return 0.0
         balence = float(row['balence'] or 0.0)
-        new_balence = round(balence - amount, 6)
-        cur.execute("UPDATE users SET balence = ? WHERE user_name = ?", (new_balence, owner))
+        new_balence = balence
+        if remain > 1e-9:
+            new_balence = round(balence - remain, 6)
+            cur.execute("UPDATE users SET balence = ? WHERE user_name = ?", (new_balence, owner))
         conn.commit()
         return new_balence
     except Exception as e:
@@ -171,6 +186,30 @@ def _atomic_force_deduct_balence(owner: str, amount: float) -> float:
         return 0.0
     finally:
         conn.close()
+
+
+def _atomic_refund_charge(owner: str, amount: float) -> float:
+    """退还一次已扣费用：先还回订阅额度，剩余退到余额。返回退还后的余额。
+
+    之所以必须先还额度：赠送额度若被退成余额，等于把不可提现的赠金套现成
+    可提现余额。额度没用过的请求（covered=0）则整额退余额，行为与旧版一致。
+    """
+    if amount <= 0:
+        return 0.0
+    back = subscription.refund_quota(owner, amount)
+    remain = round(amount - back, 6)
+    if remain <= 1e-9:
+        # 全部由额度覆盖，余额未动 —— 返回当前余额供调用方记录
+        conn = _get_conn()
+        try:
+            row = conn.cursor().execute(
+                "SELECT balence FROM users WHERE user_name = ?", (owner,)).fetchone()
+            return float(row['balence'] or 0.0) if row else 0.0
+        except Exception:
+            return 0.0
+        finally:
+            conn.close()
+    return _atomic_add_balence(owner, remain)
 
 
 def _atomic_add_balence(owner: str, amount: float) -> float:
@@ -254,7 +293,7 @@ def reconcile_token_billing(owner: str, model: str, upstream_name: str,
         if delta > 0:
             balance = _atomic_force_deduct_balence(owner, delta)
         else:
-            balance = _atomic_add_balence(owner, -delta)
+            balance = _atomic_refund_charge(owner, -delta)
         logging.info(f"token billing reconcile {owner}/{model}: char={charged_cost} "
                      f"token={tc} delta={delta}")
         return {'token_cost': tc, 'delta': delta,

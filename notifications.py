@@ -50,6 +50,15 @@ def _db() -> Callable:
     return _db_query
 
 
+def _invalidate_user_cache(user_uid: str) -> None:
+    """精准失效该用户通知列表，并直接删除固定键的未读数缓存。"""
+    cache_store.cache_delete_pattern(f"notif:list:{user_uid}:*")
+    try:
+        cache_store.get_cache().delete(f"notif:unread:{user_uid}")
+    except Exception as e:
+        logging.warning(f'[notifications] unread cache invalidation failed for {user_uid}: {e}')
+
+
 async def ensure_notifications_table() -> None:
     """创建 notifications 表与索引（幂等）。"""
     db = _db()
@@ -98,8 +107,7 @@ async def add_notification(user_uid: str, title: str, body: str,
     finally:
         # 写入即失效该用户相关缓存（列表 + 未读数），保证下次读取取到新通知
         if nid:
-            cache_store.cache_delete_pattern(f"notif:list:{user_uid}:*")
-            cache_store.cache_delete_pattern(f"notif:unread:{user_uid}")
+            _invalidate_user_cache(user_uid)
             # 实时推送（best-effort，后台进行，失败不影响主流程）
             try:
                 from . import notifications_broadcast
@@ -181,5 +189,4 @@ async def mark_read(user_uid: str, notif_id: Optional[str] = None) -> int:
         return 0
     finally:
         # 已读即失效该用户相关缓存，保证铃铛红点 / 列表立即更新
-        cache_store.cache_delete_pattern(f"notif:list:{user_uid}:*")
-        cache_store.cache_delete_pattern(f"notif:unread:{user_uid}")
+        _invalidate_user_cache(user_uid)

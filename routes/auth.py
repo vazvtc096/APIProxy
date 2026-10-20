@@ -1,4 +1,6 @@
 """认证路由：注册/登录/登出/密码重置"""
+import json
+
 from quart import Blueprint, request, session, jsonify, Response, render_template, redirect, url_for
 from ..app import app
 from ..core import *
@@ -273,6 +275,59 @@ async def login():
         await _record_login_log(user.get('uid', ''), owner, client_ip, user_agent, 'failed', f'Banned: {ban_msg}', ja3_hash)
         return jsonify({'error': f'Account banned: {ban_msg}'}), 403
 
+    # ---- 第二因素：通行密钥（Passkey）优先，TOTP 兜底 ----
+    # 查询失败按未启用处理（fail-open，避免数据库抖动导致全站无法登录）。
+    try:
+        from .. import twofa as _twofa
+        from .. import webauthn as _wa
+        _2fa_on = await asyncio.to_thread(_twofa.is_enabled, owner)
+        _pk_on = await asyncio.to_thread(_wa.has_credential, owner)
+    except Exception as e:
+        logging.error(f"2FA state check failed for {owner}: {e}")
+        _2fa_on = _pk_on = False
+
+    _assertion = data.get('passkey') if isinstance(data.get('passkey'), dict) else None
+    _code = str(data.get('totp_code') or data.get('code') or '').strip()
+
+    if _pk_on and _assertion:
+        # 携带断言 → 直接校验（校验通过则继续下面的正常登录收尾）
+        _powner, _perr = await _verify_passkey_assertion(_assertion, expect_owner=owner)
+        if _perr:
+            await _record_login_log(user.get('uid', ''), owner, client_ip, user_agent,
+                                    'failed', f"Passkey: {_perr[0].get('error')}", ja3_hash)
+            return jsonify(_perr[0]), _perr[1]
+    elif _2fa_on and _code:
+        _ok2fa = False
+        try:
+            _ok2fa = await asyncio.to_thread(_twofa.verify_login, owner, _code)
+        except Exception as e:
+            logging.error(f"2FA verify failed for {owner}: {e}")
+        if not _ok2fa:
+            await _record_login_log(user.get('uid', ''), owner, client_ip, user_agent,
+                                    'failed', 'Invalid TOTP code', ja3_hash)
+            return jsonify({'error': 'Invalid two-factor authentication code',
+                            'totp_required': True}), 401
+    elif _pk_on:
+        # 未带任何凭证 → 下发通行密钥挑战（allowCredentials 限定本账号，防跨账号探测）
+        _rid = _wa.rp_id()
+        _creds = await asyncio.to_thread(_wa.list_credentials, owner)
+        _allow = [{'id': c['credential_id'], 'type': 'public-key',
+                   'transports': c.get('transports') or []} for c in _creds]
+        _opts = _wa.authentication_options(_allow, rid=_rid)
+        session['wa_login'] = _wa.make_challenge_record(
+            _opts['challenge'], purpose='login', user=owner, rp_id=_rid,
+            origins=_wa.allowed_origins(_rid))
+        await _record_login_log(user.get('uid', ''), owner, client_ip, user_agent,
+                                'failed', 'Passkey required', ja3_hash)
+        return jsonify({'error': 'Passkey authentication required',
+                        'passkey_required': True, 'options': _opts,
+                        'totp_available': bool(_2fa_on)}), 401
+    elif _2fa_on:
+        await _record_login_log(user.get('uid', ''), owner, client_ip, user_agent,
+                                'failed', 'TOTP required', ja3_hash)
+        return jsonify({'error': 'Two-factor authentication code required',
+                        'totp_required': True}), 401
+
     # ---- 设备类型检测与异常风险评分 ----
     from ..security import (
         parse_user_agent,
@@ -341,6 +396,15 @@ async def login():
         except Exception as e:
             logging.error(f"Send login alert email failed: {e}")
 
+    return await _finalize_login(user, owner, client_ip, user_agent, ja3_hash)
+
+
+async def _finalize_login(user, owner, client_ip, user_agent, ja3_hash):
+    """登录成功后的收尾（密码登录与通行密钥登录共用，避免两套收尾逻辑漂移）。
+
+    成功日志 → 连续成功规则 → 多设备会话限制 → 建会话 → 强制改密标记
+    → 管理员默认好友兜底 → 触发 USER_LOGIN 钩子。
+    """
     # 记录成功日志
     await _record_login_log(user.get('uid', ''), owner, client_ip, user_agent, 'success', '', ja3_hash)
 
@@ -409,6 +473,107 @@ async def login():
         'must_change_password': must_change,
     }), 200
 
+
+
+async def _verify_passkey_assertion(assertion: dict, expect_owner: str = None) -> tuple:
+    """校验通行密钥断言（登录第二因素与无密码登录共用）。
+
+    返回 (owner, None) 或 (None, (payload, status))。
+    """
+    from .. import webauthn as _wa
+    raw_id = str(assertion.get('id') or '')
+    resp = assertion.get('response') or {}
+    cdj = resp.get('clientDataJSON')
+    auth_data = resp.get('authenticatorData')
+    sig = resp.get('signature')
+    if not (raw_id and cdj and auth_data and sig):
+        return None, ({'error': 'Incomplete passkey assertion'}, 400)
+    try:
+        client_data = json.loads(_wa.b64url_dec(cdj).decode('utf-8'))
+    except Exception:
+        return None, ({'error': 'Malformed passkey clientDataJSON'}, 400)
+
+    challenge = str(client_data.get('challenge') or '')
+    rec = session.get('wa_login') or {}
+    if not _wa.challenge_valid(rec, challenge):
+        return None, ({'error': 'Invalid or expired passkey challenge'}, 401)
+
+    stored = await asyncio.to_thread(_wa.get_credential, raw_id)
+    if not stored:
+        return None, ({'error': 'Unknown passkey credential'}, 401)
+    owner = stored.get('user_name') or ''
+    if expect_owner and owner != expect_owner:
+        return None, ({'error': 'Passkey does not belong to this account'}, 401)
+    if rec.get('user') and rec['user'] != owner:
+        return None, ({'error': 'Passkey does not belong to this account'}, 401)
+
+    try:
+        new_count = _wa.verify_assertion(cdj, auth_data, sig, stored, challenge,
+                                         rid=rec.get('rp_id') or _wa.rp_id(),
+                                         origins=rec.get('origins'))
+    except _wa.WebAuthnError as e:
+        return None, ({'error': f'Passkey verification failed: {e}'}, 401)
+    await asyncio.to_thread(_wa.update_counter, raw_id, new_count)
+    session.pop('wa_login', None)
+    return owner, None
+
+
+@auth_bp.route('/api/auth/passkey/login/options', methods=['POST'])
+async def passkey_login_options():
+    """无密码登录第一步：下发挑战。
+
+    allowCredentials 留空 → 浏览器弹出该站点下所有 discoverable 凭据供选择，
+    因此用户无需先输入用户名。
+    """
+    allowed, _ = _check_rate_limit('login')
+    if not allowed:
+        return jsonify({'error': 'Too many attempts, please try again later'}), 429
+    from .. import webauthn as _wa
+    rid = _wa.rp_id()
+    opts = _wa.authentication_options([], rid=rid)
+    session['wa_login'] = _wa.make_challenge_record(
+        opts['challenge'], purpose='passwordless', rp_id=rid,
+        origins=_wa.allowed_origins(rid))
+    return jsonify({'options': opts}), 200
+
+
+@auth_bp.route('/api/auth/passkey/login', methods=['POST'])
+async def passkey_login():
+    """无密码登录第二步：校验断言并直接建立会话（不经过密码）。"""
+    client_ip = _get_client_ip()
+    user_agent = _get_user_agent()
+    allowed, _ = _check_rate_limit('login')
+    if not allowed:
+        return jsonify({'error': 'Too many attempts, please try again later'}), 429
+
+    data = await request.get_json() or {}
+    assertion = data.get('passkey') if isinstance(data.get('passkey'), dict) else data
+    owner, err = await _verify_passkey_assertion(assertion)
+    if err:
+        return jsonify(err[0]), err[1]
+
+    users = await async_db_query("SELECT * FROM users WHERE user_name = ?", (owner,))
+    if not users:
+        return jsonify({'error': 'Account not found'}), 404
+    user = users[0]
+    is_banned, ban_msg = await _is_user_banned(user)
+    if is_banned:
+        return jsonify({'error': f'Account banned: {ban_msg}'}), 403
+
+    # 通行密钥登录同样留痕（设备 / 风险评分），但不走密码相关的失败规则
+    try:
+        from ..security import (record_security_event, parse_user_agent,
+                                calculate_login_risk)
+        device = parse_user_agent(user_agent)
+        _score, _details, severity = calculate_login_risk(
+            device, client_ip, dict(user), [])
+        await record_security_event(async_db_query, user.get('uid', ''), owner,
+                                    'login', severity, _score, _details, client_ip,
+                                    device, action_taken='passkey')
+    except Exception as e:
+        logging.error(f"passkey login security event failed: {e}")
+
+    return await _finalize_login(user, owner, client_ip, user_agent, '')
 
 
 @auth_bp.route('/api/password-reset/request', methods=['POST'])

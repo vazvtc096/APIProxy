@@ -1,4 +1,6 @@
 """用户路由：API Key 管理/设置/会话"""
+import json
+
 from quart import Blueprint, request, session, jsonify, Response, render_template, redirect, url_for
 from ..app import app
 from ..core import *
@@ -355,6 +357,175 @@ async def delete_user_session(session_id):
         logging.error(f"Delete user session failed: {e}")
         return jsonify({'error': 'Failed to terminate session'}), 500
 
+
+
+@user_bp.route('/api/user/2fa', methods=['GET'])
+async def get_2fa_state():
+    """两步验证状态（对齐 NewAPI 2FA）：是否启用 / 是否待确认 / 剩余恢复码数"""
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    from .. import twofa as _twofa
+    state = await asyncio.to_thread(_twofa.get_state, session['user'])
+    return jsonify(state), 200
+
+
+@user_bp.route('/api/user/2fa/setup', methods=['POST'])
+async def setup_2fa():
+    """开始绑定：返回 Base32 密钥 + otpauth URI + 二维码 SVG（不启用）"""
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    from .. import twofa as _twofa
+    from ..utils.qr import qr_svg
+    issuer = (configs.SITE_NAME if getattr(configs, 'SITE_NAME', None) else 'APIProxy')
+    secret, uri = await asyncio.to_thread(_twofa.begin_setup, session['user'], issuer)
+    if not secret:
+        return jsonify({'error': uri or 'setup failed'}), 400
+    return jsonify({'secret': secret, 'otpauth_uri': uri,
+                    'qr_svg': qr_svg(uri) if uri else None,
+                    'issuer': issuer, 'digits': _twofa.DIGITS,
+                    'period': _twofa.STEP_SECONDS}), 200
+
+
+@user_bp.route('/api/user/2fa/enable', methods=['POST'])
+async def enable_2fa():
+    """确认绑定：校验 6 位动态码后启用，并一次性返回恢复码"""
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    data = await request.get_json() or {}
+    from .. import twofa as _twofa
+    codes, err = await asyncio.to_thread(
+        _twofa.confirm_enable, session['user'], str(data.get('code') or ''))
+    if err:
+        return jsonify({'error': err}), 400
+    return jsonify({'ok': True, 'recovery_codes': codes}), 200
+
+
+@user_bp.route('/api/user/2fa/disable', methods=['POST'])
+async def disable_2fa():
+    """关闭两步验证（需当前动态码或恢复码）"""
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    data = await request.get_json() or {}
+    from .. import twofa as _twofa
+    ok, err = await asyncio.to_thread(
+        _twofa.disable, session['user'], str(data.get('code') or ''))
+    if not ok:
+        return jsonify({'error': err}), 400
+    return jsonify({'ok': True}), 200
+
+
+@user_bp.route('/api/user/2fa/recovery', methods=['POST'])
+async def regenerate_2fa_recovery():
+    """重置恢复码（需当前动态码或旧恢复码）"""
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    data = await request.get_json() or {}
+    from .. import twofa as _twofa
+    codes, err = await asyncio.to_thread(
+        _twofa.regenerate_recovery, session['user'], str(data.get('code') or ''))
+    if err:
+        return jsonify({'error': err}), 400
+    return jsonify({'ok': True, 'recovery_codes': codes}), 200
+
+
+# ---------- 通行密钥（WebAuthn / Passkey）----------
+@user_bp.route('/api/user/passkeys', methods=['GET'])
+async def list_passkeys():
+    """已注册的通行密钥列表"""
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    from .. import webauthn as _wa
+    creds = await asyncio.to_thread(_wa.list_credentials, session['user'])
+    return jsonify({'credentials': creds, 'rp_id': _wa.rp_id()}), 200
+
+
+@user_bp.route('/api/user/passkeys/register/options', methods=['POST'])
+async def passkey_register_options():
+    """注册第一步：下发创建凭据的选项（excludeCredentials 防重复注册同一认证器）"""
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    from .. import webauthn as _wa
+    rid = _wa.rp_id()
+    creds = await asyncio.to_thread(_wa.list_credentials, session['user'])
+    exclude = [{'id': c['credential_id'], 'type': 'public-key',
+                'transports': c.get('transports') or []} for c in creds]
+    opts = _wa.registration_options(session['user'], None, exclude, rid=rid)
+    session['wa_reg'] = _wa.make_challenge_record(
+        opts['challenge'], rp_id=rid, origins=_wa.allowed_origins(rid))
+    return jsonify({'options': opts}), 200
+
+
+@user_bp.route('/api/user/passkeys/register', methods=['POST'])
+async def passkey_register():
+    """注册第二步：校验 attestation 并落库"""
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    data = await request.get_json() or {}
+    att = data.get('credential') or data.get('attestation') or {}
+    resp = att.get('response') or {}
+    raw_id = str(att.get('id') or '')
+    cdj = resp.get('clientDataJSON')
+    att_obj = resp.get('attestationObject')
+    if not (raw_id and cdj and att_obj):
+        return jsonify({'error': 'Incomplete attestation payload'}), 400
+
+    from .. import webauthn as _wa
+    try:
+        client_data = json.loads(_wa.b64url_dec(cdj).decode('utf-8'))
+    except Exception:
+        return jsonify({'error': 'Malformed clientDataJSON'}), 400
+    challenge = str(client_data.get('challenge') or '')
+    rec = session.get('wa_reg') or {}
+    if not _wa.challenge_valid(rec, challenge):
+        return jsonify({'error': 'Invalid or expired registration challenge'}), 401
+
+    try:
+        cred = _wa.verify_registration(cdj, att_obj, challenge,
+                                       rid=rec.get('rp_id') or _wa.rp_id(),
+                                       origins=rec.get('origins'))
+    except _wa.WebAuthnError as e:
+        return jsonify({'error': str(e)}), 400
+
+    transports = att.get('transports') or resp.get('transports') or []
+    if not isinstance(transports, list):
+        transports = []
+    ok = await asyncio.to_thread(
+        _wa.add_credential, session['user'], cred,
+        [str(t) for t in transports][:8],
+        str(data.get('label') or '')[:64],
+        rec.get('rp_id') or _wa.rp_id())
+    if not ok:
+        return jsonify({'error': 'Failed to store credential'}), 500
+    session.pop('wa_reg', None)
+    return jsonify({'ok': True,
+                    'credential_id': _wa.b64url_enc(cred['credential_id'])}), 200
+
+
+@user_bp.route('/api/user/passkeys/<credential_id>/rename', methods=['POST'])
+async def rename_passkey(credential_id):
+    """重命名通行密钥（仅备注名，纯本地展示）"""
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    data = await request.get_json() or {}
+    from .. import webauthn as _wa
+    ok = await asyncio.to_thread(_wa.rename_credential, session['user'],
+                                 credential_id, str(data.get('label') or ''))
+    if not ok:
+        return jsonify({'error': 'Credential not found'}), 404
+    return jsonify({'ok': True}), 200
+
+
+@user_bp.route('/api/user/passkeys/<credential_id>', methods=['DELETE'])
+async def delete_passkey(credential_id):
+    """删除通行密钥"""
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    from .. import webauthn as _wa
+    ok = await asyncio.to_thread(_wa.delete_credential, session['user'], credential_id)
+    if not ok:
+        return jsonify({'error': 'Credential not found'}), 404
+    # 最后一把凭据被删除后，登录不再要求通行密钥（TOTP 若启用仍然生效）
+    return jsonify({'ok': True}), 200
 
 
 @user_bp.route("/settings")

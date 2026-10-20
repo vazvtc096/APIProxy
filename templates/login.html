@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="{{ html_lang|default('zh-CN') }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>登录 - Cloud LLM API 代理</title>
+    <title>{{ t('auth.login_title') }}</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style nonce="{{ csp_nonce }}">
         * {
@@ -313,8 +313,8 @@
                         <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
                     </svg>
                 </div>
-                <h1 class="auth-title">Cloud LLM API 代理</h1>
-                <p class="auth-subtitle">欢迎回来，请登录</p>
+                <h1 class="auth-title">{{ t('app.brand') }}</h1>
+                <p class="auth-subtitle">{{ t('auth.welcome_back') }}</p>
             </div>
             <!-- 消息提示 -->
             <div class="error-message" id="errorMessage"></div>
@@ -322,29 +322,46 @@
             <!-- 登录表单 -->
             <form id="loginForm">
                 <div class="form-group">
-                    <label class="form-label">用户名</label>
-                    <input type="text" class="form-input" id="loginUsername" placeholder="请输入用户名" autocomplete="username">
+                    <label class="form-label">{{ t('auth.username') }}</label>
+                    <input type="text" class="form-input" id="loginUsername" placeholder="{{ t('auth.username_ph') }}" autocomplete="username">
                 </div>
                 <div class="form-group">
-                    <label class="form-label">密码</label>
-                    <input type="password" class="form-input" id="loginPassword" placeholder="请输入密码" autocomplete="current-password">
+                    <label class="form-label">{{ t('auth.password') }}</label>
+                    <input type="password" class="form-input" id="loginPassword" placeholder="{{ t('auth.password_ph') }}" autocomplete="current-password">
                 </div>
                 <div class="forgot-password">
-                    <a href="/forgot-password">忘记密码？</a>
+                    <a href="/forgot-password">{{ t('auth.forgot_password') }}</a>
                 </div>
                 <button type="submit" class="btn-primary" id="loginBtn">
-                    <span id="loginBtnText">登录</span>
+                    <span id="loginBtnText">{{ t('auth.login') }}</span>
                 </button>
+                <button type="button" class="btn-primary" id="passkeyLoginBtn"
+                        style="margin-top:10px;background:#fff;color:#374151;border:1px solid #d1d5db;">
+                    <span id="passkeyLoginBtnText">{{ t('auth.login_passkey') }}</span>
+                </button>
+                <div id="secondFactorBox" style="display:none;margin-top:14px;">
+                    <div class="form-group">
+                        <label class="form-label">{{ t('auth.two_factor') }}</label>
+                        <input type="text" class="form-input" id="secondFactorCode"
+                               placeholder="{{ t('auth.two_factor_ph') }}" autocomplete="one-time-code">
+                    </div>
+                    <button type="button" class="btn-primary" id="secondFactorBtn">
+                        <span id="secondFactorBtnText">{{ t('auth.verify_and_login') }}</span>
+                    </button>
+                </div>
             </form>
             <!-- 外部登录（OIDC 客户端）：由 JS 拉取已启用提供方并渲染中性按钮 -->
-            <div class="divider"><span>或使用外部账号登录</span></div>
+            <div class="divider"><span>{{ t('auth.or_external') }}</span></div>
             <div class="oidc-providers" id="oidcProviders"></div>
             <!-- 切换到注册 -->
             <div class="auth-switch">
-                还没有账户？<a href="/register">立即注册</a>
+                {{ t('auth.no_account') }}<a href="/register">{{ t('auth.register_now') }}</a>
             </div>
             <div class="auth-footer">
-                © 2024 Cloud LLM API 代理. All rights reserved.
+                {{ t('app.copyright') }}
+            </div>
+            <div class="auth-lang" style="margin-top:12px;text-align:center;">
+                {% include "_lang_switch.html" %}
             </div>
         </div>
     </div>
@@ -380,6 +397,61 @@
             }
         }
 
+        // ---------- 通行密钥辅助 ----------
+        function b64urlToBuf(s) {
+            let t = String(s).replace(/-/g, '+').replace(/_/g, '/');
+            while (t.length % 4) t += '=';
+            const bin = atob(t);
+            const arr = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+            return arr.buffer;
+        }
+
+        function bufToB64url(buf) {
+            const bytes = new Uint8Array(buf);
+            let s = '';
+            for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+            return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        }
+
+        function pkSupported() {
+            return !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.get);
+        }
+
+        async function getAssertion(options) {
+            const publicKey = Object.assign({}, options, {
+                challenge: b64urlToBuf(options.challenge),
+                allowCredentials: (options.allowCredentials || []).map(c => Object.assign({}, c, { id: b64urlToBuf(c.id) }))
+            });
+            const assertion = await navigator.credentials.get({ publicKey: publicKey });
+            if (!assertion) return null;
+            return {
+                id: assertion.id,
+                response: {
+                    clientDataJSON: bufToB64url(assertion.response.clientDataJSON),
+                    authenticatorData: bufToB64url(assertion.response.authenticatorData),
+                    signature: bufToB64url(assertion.response.signature),
+                    userHandle: assertion.response.userHandle ? bufToB64url(assertion.response.userHandle) : null
+                }
+            };
+        }
+
+        async function postLogin(payload) {
+            const response = await fetch('/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            return { response, data: await response.json() };
+        }
+
+        function onLoginSuccess() {
+            showSuccess(apxT('js.login_success'));
+            setTimeout(() => { window.location.href = '/dashboard'; }, 1000);
+        }
+
+        let pendingLogin = null;
+
         // 登录提交
         document.getElementById('loginForm').addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -390,33 +462,109 @@
             const loginBtn = document.getElementById('loginBtn');
 
             if (!username || !password) {
-                showError('请输入用户名和密码');
+                showError(apxT('js.need_username_password'));
                 return;
             }
 
-            setButtonLoading(loginBtn, true, '登录');
+            setButtonLoading(loginBtn, true, apxT('js.login'));
 
             try {
-                const response = await fetch('/login', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ username, password })
-                });
-
-                const data = await response.json();
+                const { response, data } = await postLogin({ username, password });
 
                 if (response.ok) {
-                    showSuccess('登录成功，正在跳转...');
-                    setTimeout(() => {
-                        window.location.href = '/dashboard';
-                    }, 1000);
+                    onLoginSuccess();
+                } else if (data.passkey_required && data.options && pkSupported()) {
+                    // 密码已通过，要求通行密钥作为第二因素
+                    showError(apxT('js.passkey_window'));
+                    const assertion = await getAssertion(data.options);
+                    if (!assertion) {
+                        showError(apxT('js.passkey_no_cred'));
+                        return;
+                    }
+                    const again = await postLogin({ username, password, passkey: assertion });
+                    if (again.response.ok) {
+                        onLoginSuccess();
+                    } else {
+                        showError(again.data.error || apxT('js.passkey_verify_fail'));
+                    }
+                } else if (data.totp_required) {
+                    // 回退到动态验证码 / 恢复码
+                    pendingLogin = { username, password };
+                    document.getElementById('secondFactorBox').style.display = '';
+                    document.getElementById('secondFactorCode').focus();
+                    showError(data.error || apxT('js.need_otp_login'));
                 } else {
-                    showError(data.error || '登录失败');
+                    showError(data.error || apxT('js.login_fail'));
                 }
             } catch (e) {
-                showError('网络错误，请稍后重试');
+                showError(apxT('js.network_error_retry'));
             } finally {
-                setButtonLoading(loginBtn, false, '登录');
+                setButtonLoading(loginBtn, false, apxT('js.login'));
+            }
+        });
+
+        // 第二因素：动态验证码 / 恢复码
+        document.getElementById('secondFactorBtn').addEventListener('click', async () => {
+            if (!pendingLogin) return;
+            const code = document.getElementById('secondFactorCode').value.trim();
+            if (!code) { showError(apxT('js.need_otp_or_recovery')); return; }
+            const btn = document.getElementById('secondFactorBtn');
+            setButtonLoading(btn, true, apxT('js.verify_and_login'));
+            try {
+                const { response, data } = await postLogin({
+                    username: pendingLogin.username,
+                    password: pendingLogin.password,
+                    code: code
+                });
+                if (response.ok) {
+                    onLoginSuccess();
+                } else {
+                    showError(data.error || apxT('js.verify_fail'));
+                }
+            } catch (e) {
+                showError(apxT('js.network_error_retry'));
+            } finally {
+                setButtonLoading(btn, false, apxT('js.verify_and_login'));
+            }
+        });
+
+        // 无密码登录：直接用通行密钥（无需输入用户名）
+        document.getElementById('passkeyLoginBtn').addEventListener('click', async () => {
+            hideMessages();
+            if (!pkSupported()) {
+                showError(apxT('js.passkey_unsupported'));
+                return;
+            }
+            const btn = document.getElementById('passkeyLoginBtn');
+            setButtonLoading(btn, true, apxT('js.login_passkey'));
+            try {
+                const optRes = await fetch('/api/auth/passkey/login/options', { method: 'POST' });
+                const optData = await optRes.json();
+                if (!optRes.ok) {
+                    showError(optData.error || apxT('js.passkey_start_fail'));
+                    return;
+                }
+                const assertion = await getAssertion(optData.options);
+                if (!assertion) {
+                    showError(apxT('js.passkey_no_cred'));
+                    return;
+                }
+                const res = await fetch('/api/auth/passkey/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ passkey: assertion })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    showSuccess(apxT('js.login_success'));
+                    setTimeout(() => { window.location.href = '/dashboard'; }, 800);
+                } else {
+                    showError(data.error || apxT('js.passkey_login_fail'));
+                }
+            } catch (e) {
+                showError((e && e.message) ? e.message : apxT('js.network_error_retry'));
+            } finally {
+                setButtonLoading(btn, false, apxT('js.login_passkey'));
             }
         });
 

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="{{ html_lang|default('zh-CN') }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ t('models.page_title') }}</title>
+<style nonce="{{ csp_nonce }}">
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif; background:#f6f8fa; color:#1f2328; min-height:100vh; padding:40px 20px; }
+  .wrap { max-width:980px; margin:0 auto; }
+  h1 { font-size:24px; font-weight:600; margin-bottom:6px; }
+  .sub { color:#656d76; font-size:14px; margin-bottom:20px; }
+  .toolbar { display:flex; gap:10px; margin-bottom:16px; flex-wrap:wrap; align-items:center; }
+  .toolbar input { flex:1; min-width:220px; padding:9px 12px; border:1px solid #d0d7de; border-radius:8px; font-size:14px; background:#fff; }
+  .toolbar select { padding:9px 10px; border:1px solid #d0d7de; border-radius:8px; font-size:14px; background:#fff; }
+  table { width:100%; border-collapse:collapse; background:#fff; border:1px solid #d0d7de; border-radius:12px; overflow:hidden; }
+  thead th { text-align:left; font-size:13px; color:#656d76; font-weight:600; padding:12px 14px; background:#f6f8fa; border-bottom:1px solid #d0d7de; }
+  tbody td { padding:12px 14px; font-size:14px; border-bottom:1px solid #eaeef2; }
+  tbody tr:last-child td { border-bottom:none; }
+  .mname { font-weight:600; font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:13px; }
+  .tag { display:inline-block; font-size:12px; border-radius:999px; padding:1px 9px; margin-left:8px; vertical-align:1px; }
+  .tag.ok { background:#dafbe1; color:#1a7f37; border:1px solid #a0e7b0; }
+  .tag.pend { background:#fff8c5; color:#9a6700; border:1px solid #d4a72c; }
+  .tag.off { background:#eff1f3; color:#656d76; border:1px solid #d0d7de; }
+  .price { font-variant-numeric:tabular-nums; }
+  .price small { color:#656d76; font-size:12px; }
+  .empty { padding:40px; text-align:center; color:#656d76; font-size:14px; }
+  .note { margin-top:14px; color:#656d76; font-size:12.5px; line-height:1.7; }
+  .back { display:inline-block; margin-top:20px; color:#0969da; font-size:14px; text-decoration:none; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div style="margin-bottom:12px;">{% include "_lang_switch.html" %}</div>
+    <h1>{{ t('models.title') }}</h1>
+    <div class="sub">{{ t('models.subtitle') }}</div>
+    <div class="toolbar">
+      <input id="q" type="search" placeholder="{{ t('models.search_ph') }}" aria-label="{{ t('models.search_label') }}">
+      <select id="sort">
+        <option value="name">{{ t('models.sort_by_name') }}</option>
+        <option value="cheap_in">{{ t('models.sort_by_input') }}</option>
+        <option value="cheap_out">{{ t('models.sort_by_output') }}</option>
+      </select>
+    </div>
+    <table>
+      <thead>
+        <tr><th>{{ t('models.col_model') }}</th><th>{{ t('models.col_input') }}</th><th>{{ t('models.col_output') }}</th><th>{{ t('models.col_status') }}</th><th>{{ t('models.col_upstreams') }}</th></tr>
+      </thead>
+      <tbody id="rows"><tr><td colspan="5" class="empty">{{ t('js.loading') }}</td></tr></tbody>
+    </table>
+    <div class="note">
+      {{ t('models.note') }}
+    </div>
+    <a class="back" href="/dashboard">{{ t('models.back') }}</a>
+  </div>
+<script nonce="{{ csp_nonce }}">
+  const rowsEl = document.getElementById('rows');
+  const qEl = document.getElementById('q');
+  const sortEl = document.getElementById('sort');
+  let models = [];
+
+  function esc(s){ return String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+  function render(){
+    const q = qEl.value.trim().toLowerCase();
+    let list = models.filter(m => !q || m.model.toLowerCase().includes(q));
+    const mode = sortEl.value;
+    if (mode === 'cheap_in') list.sort((a,b)=>a.input-b.input || a.model.localeCompare(b.model));
+    else if (mode === 'cheap_out') list.sort((a,b)=>a.output-b.output || a.model.localeCompare(b.model));
+    else list.sort((a,b)=>a.model.localeCompare(b.model));
+    if (!list.length){
+      rowsEl.innerHTML = '<tr><td colspan="5" class="empty">' + apxT('js.no_match_model') + '</td></tr>';
+      return;
+    }
+    rowsEl.innerHTML = list.map(m => `
+      <tr>
+        <td><span class="mname">${esc(m.model)}</span>${m.priced
+          ? `<span class="tag ok">${apxT('js.available')}</span>`
+          : `<span class="tag pend">${apxT('js.pending_price')}</span>`}</td>
+        <td class="price">¥${Number(m.input).toFixed(2)} <small>${apxT('js.per_million')}</small></td>
+        <td class="price">¥${Number(m.output).toFixed(2)} <small>${apxT('js.per_million')}</small></td>
+        <td>${m.upstream_count > 0 ? `<span class="tag ok">${apxT('js.online')}</span>` : `<span class="tag off">${apxT('js.no_upstream')}</span>`}</td>
+        <td>${m.upstream_count}</td>
+      </tr>`).join('');
+  }
+
+  qEl.addEventListener('input', render);
+  sortEl.addEventListener('change', render);
+
+  fetch('/api/models/square').then(r=>r.json()).then(d=>{
+    models = d.models || [];
+    render();
+  }).catch(()=>{
+    rowsEl.innerHTML = '<tr><td colspan="5" class="empty">' + apxT('js.load_fail_retry') + '</td></tr>';
+  });
+</script>
+</body>
+</html>

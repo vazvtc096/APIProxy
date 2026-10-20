@@ -312,6 +312,16 @@ METRICS_ALLOW_PRIVATE = _env_bool("APIPROXY_METRICS_ALLOW_PRIVATE", "METRICS_ALL
 HEALTH_DETAIL_INTERNAL_ONLY = _env_bool(
     "APIPROXY_HEALTH_DETAIL_INTERNAL_ONLY", "HEALTH_DETAIL_INTERNAL_ONLY", True)
 
+# ---------- WebAuthn / 通行密钥 ----------
+# RP_ID 是与浏览器约定的站点标识（必须是注册时所用域名的「可注册后缀」，
+# 不带 scheme 与端口）。经反代/隧道对外时，浏览器看到的域名与内部 Host 可能不同，
+# 此时必须显式配置，否则注册会失败（SecurityError）。
+WEBAUTHN_RP_ID = _env_str("APIPROXY_WEBAUTHN_RP_ID", "WEBAUTHN_RP_ID", "") or ""
+# Origin 白名单（逗号分隔，形如 https://api.example.com）。clientDataJSON 里的
+# origin 必须命中此白名单。**绝不从请求头推导** —— 客户端可伪造 Origin 头并
+# 提交一致的 clientDataJSON，用请求头做预期等于没有校验。
+WEBAUTHN_ORIGINS = _env_str("APIPROXY_WEBAUTHN_ORIGINS", "WEBAUTHN_ORIGINS", "") or ""
+
 # ---------- HTTPS/SSL ----------
 # ---------- IP 直接访问策略 ----------
 # 裸 IP 访问时 TLS 证书无法匹配（证书签给域名），session cookie 可能经明文 HTTP 泄漏。
@@ -589,11 +599,17 @@ def _normalize_upstreams(raw):
             name = str(item.get("name") or "").strip()
             if not name:
                 continue
+            # 渠道权重（对齐 NewAPI）：同优先级内按权重加权随机，0 = 不参与调度
+            try:
+                weight = int(item.get("weight", 1))
+            except (TypeError, ValueError):
+                weight = 1
             ups.append({
                 "name": name,
                 "base_url": str(item.get("base_url") or BASEURL or "").strip(),
                 "api_key": _resolve_upstream_api_key(name, str(item.get("api_key") or "").strip()),
                 "priority": int(item.get("priority", 100)),
+                "weight": max(0, weight),
                 "enabled": bool(item.get("enabled", True)),
                 "disabled_models": [str(m).strip() for m in (item.get("disabled_models") or []) if str(m).strip()],
                 # 多模态声明：vision: true 的上游才允许接收图片/音频请求
@@ -608,6 +624,7 @@ def _normalize_upstreams(raw):
                 "base_url": BASEURL,
                 "api_key": APIKEY,
                 "priority": 1,
+                "weight": 1,
                 "enabled": True,
                 "disabled_models": [],
             })
@@ -631,6 +648,23 @@ UPSTREAM_HEALTH = {
     "max_tokens": max(1, min(100, int(_health_raw.get("max_tokens", 1)))),
     "probe_model": str(_health_raw.get("probe_model") or "").strip() or None,
 }
+
+# ---------- 渠道调度（routing.py：亲和性粘滞 + 冷却退避） ----------
+_route_raw = _RAW.get("routing", {}) or {}
+ROUTING = {
+    # 渠道亲和性：同一 (用户, 模型) 在 TTL 秒内粘住同一渠道（提高上游 KV cache
+    # 命中率与多轮对话连续性，对齐 NewAPI 渠道亲和）；0 = 关闭
+    "affinity_ttl_seconds": max(0, int(_route_raw.get("affinity_ttl_seconds", 300))),
+    # 冷却退避上限：连续多轮失败后冷却时长指数翻倍（60→120→240…），
+    # 封顶该秒数（等价 NewAPI「自动禁用」的摘除效果，恢复仍自动）；设 60 = 固定不退避
+    "cooldown_max_seconds": max(60, int(_route_raw.get("cooldown_max_seconds", 3600))),
+}
+
+# ---------- 国际化（i18n.py：zh-CN / en-US） ----------
+# 未登录 / 无偏好时的兜底语言；用户显式切换（?lang= 或 /api/locale）会写入 cookie，
+# cookie 优先级高于本默认值。
+DEFAULT_LOCALE = (_env_str("APIPROXY_DEFAULT_LOCALE", "DEFAULT_LOCALE", "zh-CN")
+                  or "zh-CN").strip()
 
 # ---------- 多媒体计价（images / audio 端点；¥ 计价） ----------
 _media_raw = (PRICING.get("media") or {}) if isinstance(PRICING, dict) else {}

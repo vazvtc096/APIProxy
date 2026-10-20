@@ -47,26 +47,58 @@ def test_instance_lock_idempotent_and_release():
 
 
 def test_instance_lock_cross_process_blocked():
+    """跨进程互斥：子进程持锁时本进程必须 fail-fast（而不是抢到锁）。
+
+    ★不能用固定 sleep 等子进程起好：Windows 上冷启动 Python 在负载高时会
+    远超预期（实测整套用例跑满时 >1.5s），主进程会先抢到锁，断言失败并
+    把句柄泄漏给后续用例（级联失败）。改为**轮询子进程就绪标记**。
+    """
+    import time
     from APIProxy import instance_lock
     p = os.path.join(_TMP, "lock_b.lock")
+    ready = p + ".ready"
+    for stale in (ready,):
+        try:
+            os.unlink(stale)
+        except OSError:
+            pass
     holder = subprocess.Popen(
         [sys.executable, "-c",
          "import sys;sys.path.insert(0,r'E:/Code');"
          "from APIProxy.instance_lock import acquire;"
-         f"acquire(r'{p}');import time;time.sleep(3)"],
+         f"acquire(r'{p}');"
+         f"open(r'{ready}','w').close();"
+         "import time;time.sleep(30)"],
     )
     try:
-        import time
-        time.sleep(1.5)
+        deadline = time.time() + 20
+        while time.time() < deadline and not os.path.exists(ready):
+            if holder.poll() is not None:
+                break
+            time.sleep(0.1)
+        assert os.path.exists(ready), "子进程未能在 20s 内取到锁（环境过慢或启动失败）"
         with pytest.raises(instance_lock.InstanceLockError):
             instance_lock.acquire(p)
     finally:
+        # 无论断言是否通过，都要保证本进程没残留持有锁，
+        # 否则会污染后续用例（acquire 的幂等分支会返回旧句柄）。
+        instance_lock.release()
         holder.terminate()
-        holder.wait(timeout=10)
+        try:
+            holder.wait(timeout=10)
+        except Exception:
+            holder.kill()
+        try:
+            os.unlink(ready)
+        except OSError:
+            pass
 
 
 def test_instance_lock_allow_multi(monkeypatch):
     from APIProxy import instance_lock
+    # 先清理可能由上游用例残留的句柄：acquire 的"同进程幂等"分支
+    # 会先于 ALLOW_MULTI 判断返回旧句柄，导致本用例假失败。
+    instance_lock.release()
     p = os.path.join(_TMP, "lock_c.lock")
     monkeypatch.setenv("APIPROXY_ALLOW_MULTI", "1")
     assert instance_lock.acquire(p) is None       # 显式跳过加锁
@@ -154,8 +186,10 @@ def test_sqlite_wal_enabled():
         pytest.skip("PostgreSQL 后端")
     conn = core_db._get_conn()
     try:
-        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
-        assert str(mode).lower() == "wal"
+        mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+        # 断言「配置生效」而非硬编码 wal：受限环境（Windows/沙箱）下 WAL 并发写会
+        # 报 readonly，可用 SQLITE_JOURNAL_MODE 覆盖（测试侧设为 delete）。
+        assert mode == db.sqlite_journal_mode()
     finally:
         conn.close()
 

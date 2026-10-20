@@ -1067,6 +1067,7 @@ def smart_init():
             description  TEXT NOT NULL DEFAULT '',
             price        REAL NOT NULL DEFAULT 0,
             period_days  INTEGER NOT NULL DEFAULT 30,
+            quota        REAL NOT NULL DEFAULT 0,
             features     TEXT NOT NULL DEFAULT '[]',
             active       INTEGER NOT NULL DEFAULT 1,
             created_at   TEXT,
@@ -1075,34 +1076,37 @@ def smart_init():
     """)
     cur.execute("""
         CREATE TABLE IF NOT EXISTS user_subscriptions (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_uid    TEXT NOT NULL DEFAULT '',
-            user_name   TEXT NOT NULL,
-            plan_id     TEXT NOT NULL,
-            started_at  INTEGER NOT NULL,
-            expires_at  INTEGER NOT NULL,
-            status      TEXT NOT NULL DEFAULT 'active',
-            auto_renew  INTEGER NOT NULL DEFAULT 0,
-            created_at  INTEGER NOT NULL,
-            updated_at  INTEGER
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_uid      TEXT NOT NULL DEFAULT '',
+            user_name     TEXT NOT NULL,
+            plan_id       TEXT NOT NULL,
+            started_at    INTEGER NOT NULL,
+            expires_at    INTEGER NOT NULL,
+            status        TEXT NOT NULL DEFAULT 'active',
+            auto_renew    INTEGER NOT NULL DEFAULT 0,
+            quota_granted REAL NOT NULL DEFAULT 0,
+            quota_used    REAL NOT NULL DEFAULT 0,
+            created_at    INTEGER NOT NULL,
+            updated_at    INTEGER
         )
     """)
     # 写入默认三档套餐（仅插入缺失项，保留管理员已修改的价格/权益）
+    # quota = 每周期赠送的调用额度（元）；0 = 纯展示套餐，不参与计费
     _default_plans = [
-        ('free', '体验版', '零门槛体验全部基础能力', 0.0, 30,
+        ('free', '体验版', '零门槛体验全部基础能力', 0.0, 30, 0.0,
          '["基础模型访问","社区支持","标准速率"]', 1),
-        ('standard', '标准版', '个人高频使用的均衡之选', 30.0, 30,
+        ('standard', '标准版', '个人高频使用的均衡之选，含 30 元调用额度', 30.0, 30, 30.0,
          '["全部模型访问","更高并发额度","优先工单支持"]', 1),
-        ('pro', '专业版', '团队与生产环境的强力支撑', 99.0, 30,
+        ('pro', '专业版', '团队与生产环境的强力支撑，含 120 元调用额度', 99.0, 30, 120.0,
          '["全部模型与高配额","最高并发","API 优先支持","专属客服通道"]', 1),
     ]
-    for pid, name, desc, price, period, feats, active in _default_plans:
+    for pid, name, desc, price, period, quota, feats, active in _default_plans:
         cur.execute("SELECT 1 FROM subscription_plans WHERE id = ?", (pid,))
         if not cur.fetchone():
             cur.execute(
-                "INSERT INTO subscription_plans (id, name, description, price, period_days, features, active, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
-                (pid, name, desc, price, period, feats, active))
+                "INSERT INTO subscription_plans (id, name, description, price, period_days, quota, features, active, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+                (pid, name, desc, price, period, quota, feats, active))
     print("  [OK] 套餐/订阅表与默认套餐就绪")
 
     # 6.3 价格表迁 DB：model_prices（支持自动扩展上游模型 + 管理员动态定价）
@@ -1259,6 +1263,7 @@ def smart_init():
                 api_key TEXT NOT NULL,
                 api_keys TEXT DEFAULT '',
                 priority INTEGER DEFAULT 100,
+                weight INTEGER DEFAULT 1,
                 enabled INTEGER DEFAULT 1,
                 disabled_models TEXT DEFAULT ''
             )
@@ -1266,6 +1271,11 @@ def smart_init():
     # 幂等补列：存量库补 api_keys（密钥池，0005 迁移同款）
     try:
         cur.execute("ALTER TABLE upstreams ADD COLUMN api_keys TEXT DEFAULT ''")
+    except Exception:
+        pass
+    # 幂等补列：存量库补 weight（渠道权重，0008 迁移同款）
+    try:
+        cur.execute("ALTER TABLE upstreams ADD COLUMN weight INTEGER DEFAULT 1")
     except Exception:
         pass
     # 首次迁移：若 upstreams 表为空，将 config.yaml 的 upstreams 导入 DB（之后以 DB 为准）

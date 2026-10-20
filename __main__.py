@@ -83,11 +83,53 @@ def create_app():
     from .utils.metrics import setup_metrics
 
     # CSP nonce 注入所有模板（配合移除 'unsafe-inline'）
-    from quart import g
+    from quart import g, request, session
 
     @app.context_processor
     async def _inject_csp_nonce():
         return {"csp_nonce": getattr(g, "csp_nonce", "")}
+
+    # ---- 国际化：绑定语言 + 模板注入 t() ----
+    # 解析优先级在 i18n.bind_request_locale：?lang= > cookie > session >
+    # Accept-Language > 配置默认。仅当请求显式带 ?lang= 时才写回 cookie
+    # （否则会把浏览器首选语言固化，用户改浏览器语言就失效）。
+    from . import i18n as _i18n
+
+    # 整页文案词典替换：把 loader 换成按 locale 改写模板源码的版本，并把 locale
+    # 并进 Jinja 缓存键（否则同一模板的中/英变体会互相命中缓存而串语言）。
+    # 必须在任何模板渲染之前装好。
+    try:
+        _i18n.install_jinja_hooks(app)
+    except Exception as e:  # pragma: no cover - 词典失效只降级不启动失败
+        logger.warning(f"i18n template hooks not installed: {e}")
+
+    @app.before_request
+    async def _bind_i18n_locale():
+        try:
+            loc = _i18n.bind_request_locale(request, session)
+            g.locale = loc
+            if request.args.get(_i18n.QUERY_KEY):
+                g.apx_locale_persist = loc
+        except Exception as e:  # i18n 绝不阻断请求
+            logger.warning(f"i18n locale binding failed: {e}")
+            g.locale = _i18n.get_locale()
+        return None
+
+    @app.after_request
+    async def _persist_i18n_locale(response):
+        loc = getattr(g, "apx_locale_persist", None)
+        if loc:
+            _i18n.persist_locale(response, loc)
+        return response
+
+    @app.context_processor
+    async def _inject_i18n():
+        return {
+            "t": _i18n.t,
+            "locale": _i18n.get_locale(),
+            "locales": _i18n.locale_options(),
+            "html_lang": _i18n.get_locale(),
+        }
 
     # 指标追踪需最先注册，确保 before_request 记录到完整请求延迟
     setup_metrics(app)

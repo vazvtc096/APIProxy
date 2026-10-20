@@ -20,6 +20,14 @@ os.environ["DB_PATH"] = _TEST_DB
 os.environ.setdefault("DB_TYPE", "sqlite")
 os.environ.setdefault("DATABASE_URL", "")
 
+# 1.1b 测试环境强制 SQLite journal=DELETE。
+# 实测依据：本机 Windows 环境下 SQLite WAL 的并发写会以
+# "attempt to write a readonly database" 失败——用纯 sqlite3 多线程脚本（不引入
+# 本项目代码）复现：WAL 每轮 3~4/8 条报错，DELETE 模式零错误。这是环境层面的
+# WAL 共享内存在受限目录的行为问题，不是业务逻辑 bug，故在测试侧解耦，
+# 让 db.py 默认仍是 WAL（生产按 SQLITE_JOURNAL_MODE 自行覆盖）。
+os.environ["SQLITE_JOURNAL_MODE"] = "delete"
+
 # 1.2 测试禁用真实 Redis —— config.yaml 里的 REDIS_URL 会让测试进程连上
 #     本机/共享 Redis 实例（读写真实键、连接超时还会拖慢整套用例到数分钟）。
 #     需要接入真实 Redis 自测时，在调用 pytest 前显式 export REDIS_URL。

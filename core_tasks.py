@@ -78,6 +78,7 @@ async def _reconcile_and_accrue(apikey_obj, model, upstream_name, real_in, real_
     return effective, (_tb['balance'] if _tb else None)
 from .core_billing import (_calculate_cost, _atomic_pre_deduct_balence,
                            _atomic_add_balence, _atomic_force_deduct_balence,
+                           _atomic_refund_charge,
                            _record_usage_log, reconcile_token_billing)
 from .hooks import fire_event
 from .utils.metrics import (UPSTREAM_DURATION, TOKENS_TOTAL, COST_TOTAL,
@@ -93,15 +94,27 @@ class UserTaskManager:
         self._lock = asyncio.Lock()
 
     async def get_queue(self, user: str) -> asyncio.Queue:
-        """获取或创建用户队列，并确保 Worker 已启动"""
+        """获取或创建用户队列，并确保 Worker 存活。
+
+        worker 归属上一个事件循环（如进程重载/测试换 loop）或已退出时重建：
+        否则 put 进去的任务再无消费者，提交方会永久等到一个永不完成的 Future。
+        """
         async with self._lock:
-            if user not in self._queues:
+            worker = self._workers.get(user)
+            stale = worker is None
+            if worker is not None:
+                try:
+                    stale = (worker.done()
+                             or worker.get_loop() is not asyncio.get_running_loop())
+                except Exception:
+                    stale = True
+            if stale or user not in self._queues:
+                if worker is not None and not worker.done():
+                    worker.cancel()      # 旧 loop 遗留的协程无法被 await，直接取消
                 q = asyncio.Queue()
                 self._queues[user] = q
-                # 启动该用户的专用 Worker
-                worker = asyncio.create_task(self._user_worker(user, q))
-                self._workers[user] = worker
-                logging.info(f"Started worker for user {user}")
+                self._workers[user] = asyncio.create_task(self._user_worker(user, q))
+                logging.info(f"{'Restarted' if worker is not None else 'Started'} worker for user {user}")
             return self._queues[user]
 
     async def _user_worker(self, user: str, queue: asyncio.Queue):
@@ -176,7 +189,8 @@ class UserTaskManager:
             raise ValueError("model is required")
 
         # 模型映射 + 负载均衡候选链（健康优先，逐个故障转移）
-        chain = routing.build_chain(model)
+        _aff = (apikey_obj.owner, model)
+        chain = routing.build_chain(model, affinity_key=_aff)
         if not chain:
             raise ValueError(f"No available upstream for model '{model}'")
 
@@ -220,10 +234,12 @@ class UserTaskManager:
                 upstream_name = cand_name
                 upstreams.report_upstream_ok(client)
                 routing.record_success(cand_name, (time.perf_counter() - t0) * 1000)
+                routing.note_affinity(_aff, cand_name)
                 break
             except Exception as e:
                 UPSTREAM_ERRORS.labels(model, cand_name).inc()
                 routing.record_failure(cand_name)
+                routing.clear_affinity(_aff, cand_name)
                 upstreams.report_upstream_error(client, e)
                 last_err = e
                 continue
@@ -232,7 +248,7 @@ class UserTaskManager:
         if response is None:
             # 全部候选失败：回退预扣的输入费用
             try:
-                await asyncio.to_thread(_atomic_add_balence, apikey_obj.owner, input_cost)
+                await asyncio.to_thread(_atomic_refund_charge, apikey_obj.owner, input_cost)
             except Exception:
                 pass
             raise RuntimeError(f"Upstream API error: {last_err}")
@@ -317,7 +333,8 @@ class UserTaskManager:
             raise ValueError("model is required")
 
         # 模型映射 + 负载均衡候选链
-        chain = routing.build_chain(model)
+        _aff = (apikey_obj.owner, model)
+        chain = routing.build_chain(model, affinity_key=_aff)
         if not chain:
             raise ValueError(f"No available upstream for model '{model}'")
 
@@ -377,10 +394,12 @@ class UserTaskManager:
                 upstream_name = cand_name
                 upstreams.report_upstream_ok(client)
                 routing.record_success(cand_name, (time.perf_counter() - t0) * 1000)
+                routing.note_affinity(_aff, cand_name)
                 break
             except Exception as e:
                 UPSTREAM_ERRORS.labels(model, cand_name).inc()
                 routing.record_failure(cand_name)
+                routing.clear_affinity(_aff, cand_name)
                 upstreams.report_upstream_error(client, e)
                 last_err = e
                 continue
@@ -389,7 +408,7 @@ class UserTaskManager:
         if stream is None:
             # 全部候选失败：回退预扣的输入费用
             try:
-                await asyncio.to_thread(_atomic_add_balence, apikey_obj.owner, input_cost)
+                await asyncio.to_thread(_atomic_refund_charge, apikey_obj.owner, input_cost)
             except Exception:
                 pass
             raise RuntimeError(f"Upstream API error: {last_err}")
@@ -503,7 +522,8 @@ class UserTaskManager:
         if not model:
             raise ValueError("model is required")
 
-        chain = routing.build_chain(model)
+        _aff = (apikey_obj.owner, model)
+        chain = routing.build_chain(model, affinity_key=_aff)
         if not chain:
             raise ValueError(f"No available upstream for model '{model}'")
 
@@ -524,12 +544,27 @@ class UserTaskManager:
         elif kind == 'images':
             input_text = f"[image-gen:{model}]"
             input_cost = round(media['image_per_unit'] * int(payload.get('n') or 1), 6)
+        elif kind == 'images_edits':
+            # 图像编辑：按「张」计价（与生成同价；mask 不额外计费）
+            input_text = f"[image-edit:{model}]"
+            input_cost = round(media['image_per_unit'] * int(payload.get('n') or 1), 6)
+        elif kind == 'moderations':
+            inp = payload.get('input')
+            if isinstance(inp, list):
+                input_text = '\n'.join(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False) for x in inp)
+            else:
+                input_text = str(inp or '')
+            input_cost = _calculate_cost(input_text, model, 'input', chain[0][1])
         elif kind == 'videos':
             input_text = f"[video-gen:{model}]"
             input_cost = round(media['video_per_unit'] * int(payload.get('n') or 1), 6)
         elif kind == 'audio_transcriptions':
             nbytes = len(task_data.get('file_bytes') or b'')
             input_text = f"[audio-transcribe:{model},{max(1, nbytes // 1024)}KB]"
+            input_cost = round(media['audio_per_kb'] * max(1, nbytes // 1024), 6)
+        elif kind == 'audio_translations':
+            nbytes = len(task_data.get('file_bytes') or b'')
+            input_text = f"[audio-translate:{model},{max(1, nbytes // 1024)}KB]"
             input_cost = round(media['audio_per_kb'] * max(1, nbytes // 1024), 6)
         elif kind == 'audio_speech':
             nbytes = len(str(payload.get('input') or '').encode('utf-8'))
@@ -567,10 +602,12 @@ class UserTaskManager:
                 upstream_name = cand_name
                 upstreams.report_upstream_ok(client)
                 routing.record_success(cand_name, (time.perf_counter() - t0) * 1000)
+                routing.note_affinity(_aff, cand_name)
                 break
             except Exception as e:
                 UPSTREAM_ERRORS.labels(model, cand_name).inc()
                 routing.record_failure(cand_name)
+                routing.clear_affinity(_aff, cand_name)
                 upstreams.report_upstream_error(client, e)
                 last_err = e
                 continue
@@ -579,7 +616,7 @@ class UserTaskManager:
         if response is None:
             # 全部候选失败：回退预扣的输入费用
             try:
-                await asyncio.to_thread(_atomic_add_balence, apikey_obj.owner, input_cost)
+                await asyncio.to_thread(_atomic_refund_charge, apikey_obj.owner, input_cost)
             except Exception:
                 pass
             raise RuntimeError(f"Upstream API error: {last_err}")
@@ -606,7 +643,7 @@ class UserTaskManager:
         if kind == 'completions':
             for ch in (getattr(response, 'choices', None) or []):
                 output_text += getattr(ch, 'text', '') or ''
-        elif kind == 'audio_transcriptions':
+        elif kind in ('audio_transcriptions', 'audio_translations'):
             output_text = getattr(response, 'text', '') or ''
         output_cost = _calculate_cost(output_text, model, 'output', upstream_name) if output_text else 0.0
         if _mult != 1.0:
@@ -631,9 +668,12 @@ class UserTaskManager:
                                 total_cost, False, upstream_name,
                                 endpoint={'completions': 'completions',
                                           'embeddings': 'embeddings',
+                                          'moderations': 'moderations',
                                           'images': 'images.generations',
+                                          'images_edits': 'images.edits',
                                           'videos': 'videos.generations',
                                           'audio_transcriptions': 'audio.transcriptions',
+                                          'audio_translations': 'audio.translations',
                                           'audio_speech': 'audio.speech'}.get(kind, kind),
                                 real_prompt_tokens=real_in, real_completion_tokens=real_out,
                                 real_reasoning_tokens=real_reason,
@@ -662,12 +702,25 @@ class UserTaskManager:
             return await client.embeddings.create(model=mapped_model, **payload)
         if kind == 'images':
             return await client.images.generate(model=mapped_model, **payload)
+        if kind == 'images_edits':
+            # 图像编辑：image 必传，mask 可选（路由层已转成 (filename, bytes, mime) 元组）
+            kwargs = dict(payload)
+            _files = task_data.get('files') or {}
+            if _files.get('mask'):
+                kwargs['mask'] = _files['mask']
+            return await client.images.edit(model=mapped_model,
+                                            image=task_data['file'], **kwargs)
+        if kind == 'moderations':
+            return await client.moderations.create(model=mapped_model, **payload)
         if kind == 'videos':
             # 视频生成无标准 OpenAI SDK 资源，按 rerank 方式自定义转发到上游 /videos/generations
             return await self._call_video(client, payload, mapped_model)
         if kind == 'audio_transcriptions':
             fobj = task_data['file']
             return await client.audio.transcriptions.create(model=mapped_model, file=fobj, **payload)
+        if kind == 'audio_translations':
+            fobj = task_data['file']
+            return await client.audio.translations.create(model=mapped_model, file=fobj, **payload)
         if kind == 'audio_speech':
             return await client.audio.speech.create(model=mapped_model, **payload)
         if kind == 'rerank':

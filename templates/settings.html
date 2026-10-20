@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="{{ html_lang }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -450,6 +450,7 @@
             <span class="logo-text" data-nav="/dashboard">Cloud LLM API 代理</span>
         </div>
         <div class="navbar-right">
+            {% include "_lang_switch.html" %}
             {% include "_notif_bell.html" %}
             <div class="balence-display">
                 <i class="bi bi-wallet2 balence-icon"></i>
@@ -556,6 +557,59 @@
                         <div class="info-label">API Key</div>
                         <div class="info-value" id="infoApiKeys">-</div>
                     </div>
+                </div>
+            </div>
+
+            <!-- 两步验证与通行密钥 -->
+            <div class="card">
+                <div class="card-header">
+                    <div class="card-icon">
+                        <i class="bi bi-shield-lock"></i>
+                    </div>
+                    <h2 class="card-title">两步验证与通行密钥</h2>
+                </div>
+                <div id="securityAlert" class="alert"></div>
+
+                <h3 style="font-size:15px;margin:0 0 12px;color:#333;">动态验证码（TOTP）</h3>
+                <div class="info-table" style="margin-bottom:12px;">
+                    <div class="info-row">
+                        <div class="info-label">状态</div>
+                        <div class="info-value" id="totpStatus">加载中…</div>
+                    </div>
+                    <div class="info-row">
+                        <div class="info-label">剩余恢复码</div>
+                        <div class="info-value" id="totpRecovery">-</div>
+                    </div>
+                </div>
+                <div id="totpSetupBox" style="display:none;margin-bottom:12px;">
+                    <p style="font-size:14px;color:#666;margin-bottom:8px;">
+                        用验证器 App 扫描下方二维码，或手动输入密钥：
+                    </p>
+                    <div id="totpQr" style="margin-bottom:10px;"></div>
+                    <div class="form-group">
+                        <input type="text" class="form-input" id="totpSecret" readonly>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">输入 6 位动态码完成绑定</label>
+                        <input type="text" class="form-input" id="totpConfirmCode"
+                               placeholder="000000" maxlength="6" autocomplete="one-time-code">
+                    </div>
+                    <button class="btn-primary" id="totpConfirmBtn">确认启用</button>
+                </div>
+                <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:24px;">
+                    <button class="btn-primary" id="totpSetupBtn">绑定动态验证码</button>
+                    <button class="btn-danger" id="totpDisableBtn" style="display:none;">关闭动态验证码</button>
+                    <button class="btn-primary" id="totpRecoveryBtn" style="display:none;">重置恢复码</button>
+                </div>
+
+                <h3 style="font-size:15px;margin:0 0 12px;color:#333;">通行密钥（Passkey）</h3>
+                <p style="font-size:14px;color:#666;margin-bottom:12px;">
+                    使用 Windows Hello、Touch ID、Face ID 或硬件安全密钥登录，无需输入密码。
+                </p>
+                <div id="passkeyList" style="margin-bottom:12px;"></div>
+                <button class="btn-primary" id="passkeyAddBtn">添加通行密钥</button>
+                <div id="passkeyUnsupported" style="display:none;font-size:13px;color:#999;margin-top:10px;">
+                    当前浏览器或环境不支持通行密钥（需 HTTPS 或 localhost，且不能被 iframe 嵌入）。
                 </div>
             </div>
 
@@ -710,6 +764,234 @@
                 btnText.textContent = '修改密码';
             }
         });
+
+        // ---------- 两步验证 / 通行密钥 ----------
+        function escHtml(s) {
+            return String(s == null ? '' : s).replace(/[&<>"']/g, function (m) {
+                return ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[m];
+            });
+        }
+
+        function b64urlToBuf(s) {
+            let t = String(s).replace(/-/g, '+').replace(/_/g, '/');
+            while (t.length % 4) t += '=';
+            const bin = atob(t);
+            const arr = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+            return arr.buffer;
+        }
+
+        function bufToB64url(buf) {
+            const bytes = new Uint8Array(buf);
+            let s = '';
+            for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+            return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        }
+
+        function pkEl(id) { return document.getElementById(id); }
+
+        async function loadSecurityState() {
+            try {
+                const [t, p] = await Promise.all([
+                    fetch('/api/user/2fa').then(r => r.json()),
+                    fetch('/api/user/passkeys').then(r => r.json())
+                ]);
+                renderTwoFactor(t);
+                renderPasskeys(p.credentials || []);
+            } catch (e) {
+                showAlert('securityAlert', '安全设置加载失败', 'error');
+            }
+        }
+
+        function renderTwoFactor(st) {
+            st = st || {};
+            pkEl('totpStatus').textContent = st.enabled ? '已启用' : (st.pending ? '待确认绑定' : '未启用');
+            pkEl('totpRecovery').textContent = st.enabled ? (st.recovery_left + ' 个') : '-';
+            pkEl('totpSetupBtn').style.display = st.enabled ? 'none' : '';
+            pkEl('totpDisableBtn').style.display = st.enabled ? '' : 'none';
+            pkEl('totpRecoveryBtn').style.display = st.enabled ? '' : 'none';
+        }
+
+        function renderPasskeys(list) {
+            const box = pkEl('passkeyList');
+            if (!list || !list.length) {
+                box.innerHTML = '<div style="font-size:14px;color:#999;">暂无通行密钥</div>';
+                return;
+            }
+            box.innerHTML = list.map(function (c) {
+                const meta = escHtml((c.last_used_at ? '最近使用 ' + c.last_used_at : '尚未使用')
+                    + ' · 添加于 ' + (c.created_at || '-'));
+                return '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #eee;">'
+                    + '<div><div style="font-size:14px;font-weight:500;">' + escHtml(c.label || '通行密钥') + '</div>'
+                    + '<div style="font-size:12px;color:#999;">' + meta + '</div></div>'
+                    + '<div style="display:flex;gap:8px;">'
+                    + '<button class="btn-primary" data-rename="' + escHtml(c.credential_id) + '" style="padding:6px 12px;font-size:13px;">重命名</button>'
+                    + '<button class="btn-danger" data-del="' + escHtml(c.credential_id) + '" style="padding:6px 12px;font-size:13px;">删除</button>'
+                    + '</div></div>';
+            }).join('');
+            box.querySelectorAll('[data-del]').forEach(function (b) {
+                b.onclick = function () { deletePasskey(b.getAttribute('data-del')); };
+            });
+            box.querySelectorAll('[data-rename]').forEach(function (b) {
+                b.onclick = function () { renamePasskey(b.getAttribute('data-rename')); };
+            });
+        }
+
+        pkEl('totpSetupBtn').onclick = async function () {
+            try {
+                const res = await fetch('/api/user/2fa/setup', { method: 'POST' });
+                const data = await res.json();
+                if (!res.ok) { showAlert('securityAlert', data.error || '绑定失败', 'error'); return; }
+                pkEl('totpSecret').value = data.secret || '';
+                pkEl('totpQr').innerHTML = data.qr_svg || '';
+                pkEl('totpSetupBox').style.display = '';
+                hideAlert('securityAlert');
+            } catch (e) {
+                showAlert('securityAlert', '网络错误，请稍后重试', 'error');
+            }
+        };
+
+        pkEl('totpConfirmBtn').onclick = async function () {
+            const code = (pkEl('totpConfirmCode').value || '').trim();
+            if (!/^\d{6}$/.test(code)) {
+                showAlert('securityAlert', '请输入 6 位数字动态码', 'error');
+                return;
+            }
+            try {
+                const res = await fetch('/api/user/2fa/enable', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ code: code })
+                });
+                const data = await res.json();
+                if (!res.ok) { showAlert('securityAlert', data.error || '启用失败', 'error'); return; }
+                pkEl('totpSetupBox').style.display = 'none';
+                pkEl('totpConfirmCode').value = '';
+                const codes = (data.recovery_codes || []).join('\n');
+                window.alert('动态验证码已启用。\n请立即保存以下恢复码（每个只能用一次）：\n\n' + codes);
+                showAlert('securityAlert', '动态验证码已启用，恢复码已在弹窗中给出', 'success');
+                loadSecurityState();
+            } catch (e) {
+                showAlert('securityAlert', '网络错误，请稍后重试', 'error');
+            }
+        };
+
+        pkEl('totpDisableBtn').onclick = async function () {
+            const code = window.prompt('关闭两步验证需要验证身份，请输入当前动态码或任一恢复码：');
+            if (!code) return;
+            try {
+                const res = await fetch('/api/user/2fa/disable', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ code: code })
+                });
+                const data = await res.json();
+                if (!res.ok) { showAlert('securityAlert', data.error || '关闭失败', 'error'); return; }
+                showAlert('securityAlert', '已关闭动态验证码', 'success');
+                loadSecurityState();
+            } catch (e) {
+                showAlert('securityAlert', '网络错误，请稍后重试', 'error');
+            }
+        };
+
+        pkEl('totpRecoveryBtn').onclick = async function () {
+            const code = window.prompt('重置恢复码需要验证身份，请输入当前动态码或旧恢复码：');
+            if (!code) return;
+            try {
+                const res = await fetch('/api/user/2fa/recovery', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ code: code })
+                });
+                const data = await res.json();
+                if (!res.ok) { showAlert('securityAlert', data.error || '重置失败', 'error'); return; }
+                window.alert('新的恢复码（每个只能用一次）：\n\n' + (data.recovery_codes || []).join('\n'));
+                showAlert('securityAlert', '恢复码已重置', 'success');
+            } catch (e) {
+                showAlert('securityAlert', '网络错误，请稍后重试', 'error');
+            }
+        };
+
+        async function addPasskey() {
+            if (!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create)) {
+                showAlert('securityAlert', '当前浏览器不支持通行密钥', 'error');
+                return;
+            }
+            try {
+                const optRes = await fetch('/api/user/passkeys/register/options', { method: 'POST' });
+                const optData = await optRes.json();
+                if (!optRes.ok) { showAlert('securityAlert', optData.error || '获取挑战失败', 'error'); return; }
+                const o = optData.options;
+                const publicKey = Object.assign({}, o, {
+                    challenge: b64urlToBuf(o.challenge),
+                    user: Object.assign({}, o.user, { id: b64urlToBuf(o.user.id) }),
+                    excludeCredentials: (o.excludeCredentials || []).map(function (c) {
+                        return Object.assign({}, c, { id: b64urlToBuf(c.id) });
+                    })
+                });
+                const label = window.prompt('给这把通行密钥起个名字（便于区分设备）：') || '';
+                const cred = await navigator.credentials.create({ publicKey: publicKey });
+                if (!cred) { showAlert('securityAlert', '未获取到凭据（可能已取消）', 'error'); return; }
+                const res = await fetch('/api/user/passkeys/register', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        label: label,
+                        credential: {
+                            id: cred.id,
+                            transports: (cred.response && cred.response.getTransports) ? cred.response.getTransports() : [],
+                            response: {
+                                clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+                                attestationObject: bufToB64url(cred.response.attestationObject)
+                            }
+                        }
+                    })
+                });
+                const data = await res.json();
+                if (!res.ok) { showAlert('securityAlert', data.error || '注册失败', 'error'); return; }
+                showAlert('securityAlert', '通行密钥已添加', 'success');
+                loadSecurityState();
+            } catch (e) {
+                showAlert('securityAlert', (e && e.message) ? e.message : '通行密钥注册失败', 'error');
+            }
+        }
+
+        async function deletePasskey(id) {
+            if (!window.confirm('确定删除这把通行密钥？删除后需要重新绑定。')) return;
+            try {
+                const res = await fetch('/api/user/passkeys/' + encodeURIComponent(id), { method: 'DELETE' });
+                const data = await res.json();
+                if (!res.ok) { showAlert('securityAlert', data.error || '删除失败', 'error'); return; }
+                showAlert('securityAlert', '通行密钥已删除', 'success');
+                loadSecurityState();
+            } catch (e) {
+                showAlert('securityAlert', '网络错误，请稍后重试', 'error');
+            }
+        }
+
+        async function renamePasskey(id) {
+            const label = window.prompt('新的名称：');
+            if (label === null) return;
+            try {
+                const res = await fetch('/api/user/passkeys/' + encodeURIComponent(id) + '/rename', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ label: label })
+                });
+                const data = await res.json();
+                if (!res.ok) { showAlert('securityAlert', data.error || '重命名失败', 'error'); return; }
+                loadSecurityState();
+            } catch (e) {
+                showAlert('securityAlert', '网络错误，请稍后重试', 'error');
+            }
+        }
+
+        if (!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create)) {
+            pkEl('passkeyAddBtn').disabled = true;
+            pkEl('passkeyUnsupported').style.display = '';
+        }
+        pkEl('passkeyAddBtn').onclick = addPasskey;
+        loadSecurityState();
 
         // 注销账户确认
         function showDeleteConfirm() {

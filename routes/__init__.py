@@ -27,6 +27,9 @@ def register_blueprints(app):
     from ..cache_store import cache_bp
     from .notifications_routes import notif_bp
     from .playground import playground_bp
+    from .async_tasks import async_tasks_bp
+    from .realtime_ws import realtime_bp
+    from .i18n_routes import i18n_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(user_bp)
@@ -50,3 +53,6 @@ def register_blueprints(app):
     app.register_blueprint(cache_bp)
     app.register_blueprint(notif_bp)
     app.register_blueprint(playground_bp)
+    app.register_blueprint(async_tasks_bp)
+    app.register_blueprint(realtime_bp)
+    app.register_blueprint(i18n_bp)

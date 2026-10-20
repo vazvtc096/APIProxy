@@ -1,0 +1,53 @@
+{# 语言切换器：全站共用片段。
+
+  用法：``{% include '_lang_switch.html' %}``（放在需要出现切换器的位置）。
+  依赖 i18n context_processor 注入的 ``locales``（[{code,name,active}]）。
+  切换后 POST /api/locale 写 session+cookie，再重载页面使服务端模板重渲染。
+
+  本片段在同一页面**可安全 include 多次**：用 class（而非 id）+ 一次性事件委托，
+  多个切换器互不干扰（不会出现 id 重复导致只有第一个生效的问题）。 #}
+<style nonce="{{ csp_nonce }}">
+    .apx-lang-switch { display:inline-flex; align-items:center; }
+    .apx-lang-switch select {
+        padding:4px 6px;
+        border:1px solid #d0d7de;
+        border-radius:6px;
+        background:#fff;
+        color:#1f2328;
+        font-size:12px;
+        line-height:1.4;
+        cursor:pointer;
+    }
+    html[data-theme="dark"] .apx-lang-switch select {
+        background:#1f2328;
+        color:#e6edf3;
+        border-color:#30363d;
+    }
+</style>
+<div class="apx-lang-switch">
+    <select class="apx-lang-select" aria-label="{{ t('lang.switch') }}" title="{{ t('lang.switch') }}">
+        {% for o in locales %}
+        <option value="{{ o.code }}"{% if o.active %} selected{% endif %}>{{ o.name }}</option>
+        {% endfor %}
+    </select>
+</div>
+<script nonce="{{ csp_nonce }}">
+    (function () {
+        // 事件委托 + 只安装一次：同一页面多个切换器都能生效，
+        // 且不受 include 位置（脚本先于后续 DOM 解析）影响。
+        if (window.__apxLangBound) return;
+        window.__apxLangBound = true;
+        document.addEventListener('change', function (e) {
+            var el = e.target;
+            if (!el || typeof el.closest !== 'function') return;
+            var sel = el.closest('.apx-lang-select');
+            if (!sel) return;
+            fetch('/api/locale', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ locale: sel.value })
+            }).then(function () { location.reload(); })
+              .catch(function () { location.reload(); });
+        });
+    })();
+</script>

@@ -28,6 +28,12 @@ def _normalize_upstream_payload(data):
         priority = int(data.get('priority', 100))
     except (TypeError, ValueError):
         return None, 'priority must be an integer'
+    # 渠道权重（对齐 NewAPI）：同优先级内加权随机，0 = 不参与调度
+    try:
+        weight = int(data.get('weight', 1))
+    except (TypeError, ValueError):
+        return None, 'weight must be an integer'
+    weight = max(0, weight)
     enabled = bool(data.get('enabled', True))
     dm = data.get('disabled_models') or []
     if isinstance(dm, list):
@@ -47,7 +53,8 @@ def _normalize_upstream_payload(data):
     else:
         return None, 'api_keys must be a list or comma-separated string'
     return {'name': name, 'base_url': base_url, 'api_key': api_key, 'api_keys': ak_str,
-            'priority': priority, 'enabled': enabled, 'disabled_models': dm}, None
+            'priority': priority, 'weight': weight, 'enabled': enabled,
+            'disabled_models': dm}, None
 
 
 def _concat_text_parts(parts) -> str:

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="{{ html_lang|default('zh-CN') }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>注册 - Cloud LLM API 代理</title>
+    <title>{{ t('auth.register_title') }}</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style nonce="{{ csp_nonce }}">
         * {
@@ -355,61 +355,64 @@
                         <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
                     </svg>
                 </div>
-                <h1 class="auth-title">创建账户</h1>
-                <p class="auth-subtitle">注册开始使用 API 代理服务</p>
+                <h1 class="auth-title">{{ t('auth.create_account') }}</h1>
+                <p class="auth-subtitle">{{ t('auth.register_subtitle') }}</p>
             </div>
             <div class="error-message" id="errorMessage"></div>
             <div class="success-message" id="successMessage"></div>
             <form id="registerForm">
                 <div class="form-row">
                     <div class="form-group">
-                        <label class="form-label">用户名</label>
-                        <input type="text" class="form-input" id="regUsername" placeholder="请输入用户名" autocomplete="username">
+                        <label class="form-label">{{ t('auth.username') }}</label>
+                        <input type="text" class="form-input" id="regUsername" placeholder="{{ t('auth.username_ph') }}" autocomplete="username">
                     </div>
                     <div class="form-group">
-                        <label class="form-label">密码</label>
-                        <input type="password" class="form-input" id="regPassword" placeholder="至少 6 位，包含字母和数字" autocomplete="new-password">
+                        <label class="form-label">{{ t('auth.password') }}</label>
+                        <input type="password" class="form-input" id="regPassword" placeholder="{{ t('auth.password_hint') }}" autocomplete="new-password">
                     </div>
                 </div>
                 <div class="form-group full" id="emailGroup">
-                    <label class="form-label">邮箱</label>
+                    <label class="form-label">{{ t('auth.email') }}</label>
                     <div class="input-group">
-                        <input type="email" class="form-input" id="regEmail" placeholder="请输入邮箱地址" autocomplete="email">
-                        <button type="button" class="btn-code" id="sendCodeBtn">获取验证码</button>
+                        <input type="email" class="form-input" id="regEmail" placeholder="{{ t('auth.email_ph') }}" autocomplete="email">
+                        <button type="button" class="btn-code" id="sendCodeBtn">{{ t('auth.get_code') }}</button>
                     </div>
                 </div>
                 <div class="form-row">
                     <div class="form-group" id="codeGroup">
-                        <label class="form-label">验证码</label>
-                        <input type="text" class="form-input" id="regCode" placeholder="请输入 6 位验证码" maxlength="6">
+                        <label class="form-label">{{ t('auth.code') }}</label>
+                        <input type="text" class="form-input" id="regCode" placeholder="{{ t('auth.code_ph') }}" maxlength="6">
                     </div>
                     <div class="form-group">
-                        <label class="form-label">确认密码</label>
-                        <input type="password" class="form-input" id="regPassword2" placeholder="请再次输入密码" autocomplete="new-password">
+                        <label class="form-label">{{ t('auth.confirm_password') }}</label>
+                        <input type="password" class="form-input" id="regPassword2" placeholder="{{ t('auth.confirm_password_ph') }}" autocomplete="new-password">
                     </div>
                 </div>
                 <div class="captcha-box" id="captchaBox">
-                    <label class="form-label">请拖动滑块完成验证</label>
+                    <label class="form-label">{{ t('auth.captcha_label') }}</label>
                     <div class="captcha-track" id="captchaTrack">
                         <div class="captcha-gap" id="captchaGap"></div>
-                        <div class="captcha-text" id="captchaText">拖动滑块到缺口位置</div>
+                        <div class="captcha-text" id="captchaText">{{ t('auth.captcha_text') }}</div>
                         <div class="captcha-handle" id="captchaHandle">&#8594;</div>
                     </div>
                     <div class="captcha-msg" id="captchaMsg"></div>
                     <div class="captcha-bar">
-                        <span style="font-size:12px;color:#9ca3af;">未配置邮件服务，已启用滑块验证</span>
-                        <button type="button" class="btn-refresh" id="captchaRefresh">刷新</button>
+                        <span style="font-size:12px;color:#9ca3af;">{{ t('auth.captcha_no_mail') }}</span>
+                        <button type="button" class="btn-refresh" id="captchaRefresh">{{ t('auth.captcha_refresh') }}</button>
                     </div>
                 </div>
                 <button type="submit" class="btn-primary" id="registerBtn">
-                    <span id="registerBtnText">注册</span>
+                    <span id="registerBtnText">{{ t('auth.register') }}</span>
                 </button>
             </form>
             <div class="auth-switch">
-                已有账户？<a href="/login">立即登录</a>
+                {{ t('auth.has_account') }}<a href="/login">{{ t('auth.login_now') }}</a>
             </div>
             <div class="auth-footer">
-                © 2024 Cloud LLM API 代理. All rights reserved.
+                {{ t('app.copyright') }}
+            </div>
+            <div class="auth-lang" style="margin-top:12px;text-align:center;">
+                {% include "_lang_switch.html" %}
             </div>
         </div>
     </div>
@@ -478,8 +481,8 @@
 
         sendCodeBtn.addEventListener('click', async () => {
             const email = document.getElementById('regEmail').value.trim();
-            if (!email) { showError('请输入邮箱地址'); return; }
-            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showError('请输入有效的邮箱地址'); return; }
+            if (!email) { showError(apxT('js.enter_email')); return; }
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showError(apxT('js.email_invalid')); return; }
             if (codeCountdown > 0) return;
 
             try {
@@ -490,28 +493,28 @@
                 });
                 const data = await response.json();
                 if (data.success) {
-                    showSuccess(data.message || '验证码已发送');
+                    showSuccess(data.message || apxT('js.code_sent'));
                     startCountdown();
                 } else {
-                    showError(data.error || '发送失败');
+                    showError(data.error || apxT('js.send_fail'));
                 }
             } catch (e) {
-                showError('网络错误，请稍后重试');
+                showError(apxT('js.network_error_retry'));
             }
         });
 
         function startCountdown() {
             codeCountdown = 60;
             sendCodeBtn.disabled = true;
-            sendCodeBtn.textContent = codeCountdown + 's 后重发';
+            sendCodeBtn.textContent = apxT('js.resend_after').replace('{n}', codeCountdown);
             countdownTimer = setInterval(() => {
                 codeCountdown--;
                 if (codeCountdown <= 0) {
                     clearInterval(countdownTimer);
                     sendCodeBtn.disabled = false;
-                    sendCodeBtn.textContent = '获取验证码';
+                    sendCodeBtn.textContent = apxT('js.get_code');
                 } else {
-                    sendCodeBtn.textContent = codeCountdown + 's 后重发';
+                    sendCodeBtn.textContent = apxT('js.resend_after').replace('{n}', codeCountdown);
                 }
             }, 1000);
         }
@@ -525,25 +528,25 @@
             const password2 = document.getElementById('regPassword2').value;
             const registerBtn = document.getElementById('registerBtn');
 
-            if (!username) { showError('请输入用户名'); return; }
-            if (password.length < 6) { showError('密码至少 6 位'); return; }
-            if (!/[a-zA-Z]/.test(password)) { showError('密码必须包含字母'); return; }
-            if (!/[0-9]/.test(password)) { showError('密码必须包含数字'); return; }
-            if (password !== password2) { showError('两次输入的密码不一致'); return; }
+            if (!username) { showError(apxT('js.enter_username')); return; }
+            if (password.length < 6) { showError(apxT('js.pwd_min')); return; }
+            if (!/[a-zA-Z]/.test(password)) { showError(apxT('js.pwd_letter')); return; }
+            if (!/[0-9]/.test(password)) { showError(apxT('js.pwd_digit')); return; }
+            if (password !== password2) { showError(apxT('js.pwd_mismatch')); return; }
 
             let payload;
             if (captchaMode) {
-                if (!captchaVerified) { showError('请先拖动滑块完成验证'); return; }
+                if (!captchaVerified) { showError(apxT('js.need_captcha')); return; }
                 payload = { username, password, captcha_token: currentToken, captcha_x: currentTargetX };
             } else {
                 const email = document.getElementById('regEmail').value.trim();
                 const code = document.getElementById('regCode').value.trim();
-                if (!email) { showError('请输入邮箱'); return; }
-                if (!code) { showError('请输入验证码'); return; }
+                if (!email) { showError(apxT('js.enter_email_short')); return; }
+                if (!code) { showError(apxT('js.enter_code')); return; }
                 payload = { username, email, code, password };
             }
 
-            setButtonLoading(registerBtn, true, '注册');
+            setButtonLoading(registerBtn, true, apxT('js.register'));
 
             try {
                 const response = await fetch('/register', {
@@ -553,16 +556,16 @@
                 });
                 const data = await response.json();
                 if (response.ok) {
-                    showSuccess('注册成功，正在跳转到登录页...');
+                    showSuccess(apxT('js.register_success'));
                     setTimeout(() => { window.location.href = '/login'; }, 1500);
                 } else {
-                    showError(data.error || '注册失败');
+                    showError(data.error || apxT('js.register_fail'));
                     if (captchaMode) { captchaVerified = false; loadCaptcha(); }
                 }
             } catch (e) {
-                showError('网络错误，请稍后重试');
+                showError(apxT('js.network_error_retry'));
             } finally {
-                setButtonLoading(registerBtn, false, '注册');
+                setButtonLoading(registerBtn, false, apxT('js.register'));
             }
         });
 
@@ -592,7 +595,7 @@
                 captchaHandle.style.width = captchaGapSize + 'px';
                 captchaText.classList.remove('hide');
             } catch (e) {
-                captchaMsg.textContent = '验证码加载失败，请点击刷新';
+                captchaMsg.textContent = apxT('js.captcha_load_fail');
                 captchaMsg.className = 'captcha-msg err';
             }
         }
@@ -624,11 +627,11 @@
                 captchaVerified = true;
                 captchaTrack.className = 'captcha-track verified';
                 captchaText.classList.add('hide');
-                captchaMsg.textContent = '验证成功';
+                captchaMsg.textContent = apxT('js.captcha_ok');
                 captchaMsg.className = 'captcha-msg ok';
             } else {
                 captchaTrack.className = 'captcha-track failed';
-                captchaMsg.textContent = '未对准，请重新拖动';
+                captchaMsg.textContent = apxT('js.captcha_miss');
                 captchaMsg.className = 'captcha-msg err';
                 setTimeout(() => {
                     if (!captchaVerified) {

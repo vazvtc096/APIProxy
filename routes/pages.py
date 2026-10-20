@@ -118,6 +118,12 @@ async def friends():
     return await render_template('friends.html')
 
 
+@pages_bp.route('/models')
+async def models_square():
+    """模型广场（公开页：模型价格与可用性一览，数据走 /api/models/square）"""
+    return await render_template('models_square.html')
+
+
 
 @pages_bp.route('/chat')
 async def chat():

@@ -429,23 +429,35 @@ def get_conn():
     return conn
 
 
+def sqlite_journal_mode() -> str:
+    """本进程实际生效的 SQLite journal_mode（可通过环境变量覆盖）。
+
+    为什么需要开关：WAL 依赖共享内存映射（-shm / -wal 文件）。实测在某些
+    Windows / 沙箱 / 受限临时目录环境下，WAL 的并发写会以
+    `attempt to write a readonly database` 失败（纯 sqlite3 多线程脚本即可复现，
+    与本项目代码无关），而 DELETE 模式同样场景零错误。生产若有此现象，
+    设 SQLITE_JOURNAL_MODE=delete 即可，无需改代码。
+    """
+    return (os.environ.get("SQLITE_JOURNAL_MODE") or "wal").strip().lower() or "wal"
+
+
 def _apply_sqlite_pragmas(conn) -> None:
     """SQLite 连接级调优（缓解单写锁瓶颈）。
 
-    - journal_mode=WAL：读写不再互相阻塞（读者不挡写者、写者不挡读者），
-      显著降低 Web 并发下的 `database is locked` 概率。该设置持久化在库文件上，
-      每连接重复设置是幂等的（返回当前值）。
-    - synchronous=NORMAL：WAL 下安全且大幅减少 fsync（断电最多丢最后一个事务，
-      不会损坏数据库），相比默认 FULL 提升写吞吐。
+    - journal_mode=WAL：读写不再互相阻塞，显著降低 `database is locked` 概率。
+      该设置持久化在库文件上，每连接重复设置幂等。**可用 SQLITE_JOURNAL_MODE
+      覆盖**（受限环境下 WAL 的并发写会报 readonly，见 sqlite_journal_mode 注释）。
+    - synchronous=NORMAL：安全且大幅减少 fsync（断电最多丢最后一个事务，不损坏库）。
+      仅在 WAL 下才明显受益，DELETE 模式保持默认 FULL 更稳妥。
     - temp_store=MEMORY：临时表/排序放内存，减少磁盘 IO。
 
     任一项失败（如库在只读/网络文件系统上不支持 WAL）都静默降级，不影响可用性。
     """
-    for pragma in (
-        "PRAGMA journal_mode=WAL",
-        "PRAGMA synchronous=NORMAL",
-        "PRAGMA temp_store=MEMORY",
-    ):
+    _mode = sqlite_journal_mode()
+    _pragmas = [f"PRAGMA journal_mode={_mode}", "PRAGMA temp_store=MEMORY"]
+    if _mode == "wal":
+        _pragmas.append("PRAGMA synchronous=NORMAL")
+    for pragma in _pragmas:
         try:
             conn.execute(pragma)
         except Exception:
