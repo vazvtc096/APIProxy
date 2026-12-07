@@ -159,6 +159,43 @@ def test_alipay_bare_base64_private_key():
     assert params["sign"]
 
 
+def test_alipay_request_sign_includes_sign_type():
+    """回归锁：请求验签串必须包含 sign_type。
+
+    实测沙箱网关（2026-11-08）：sign_type 参与签名 -> 验签通过（业务错误
+    ACQ.SYSTEM_ERROR）；剔除 -> isv.invalid-signature。此前实现剔除了
+    sign_type，导致网关报「验签出错」。
+    """
+    from base64 import b64decode
+
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    priv, pub = _rsa_pair()
+    p = AlipayProvider(config={"app_id": "9021000171644745", "private_key": priv})
+    params = {"app_id": "9021000171644745", "method": "alipay.trade.page.pay",
+              "format": "JSON", "charset": "utf-8", "sign_type": "RSA2",
+              "timestamp": "2026-11-08 23:00:52", "version": "1.0",
+              "biz_content": '{"out_trade_no":"rr_x","total_amount":"1.00"}'}
+    sign = p._sign(params)
+
+    # 网关口径：除 sign 外全部参数（含 sign_type）必须验签通过
+    gateway_raw = p._payload(params)
+    assert "sign_type=RSA2" in gateway_raw
+    pub_key = serialization.load_pem_public_key(pub.encode())
+    pub_key.verify(b64decode(sign), gateway_raw.encode("utf-8"),
+                   padding.PKCS1v15(), hashes.SHA256())
+
+    # 反向锁死：旧口径（剔除 sign_type）的串必须验不过同一个签名
+    old_raw = p._payload(params, drop_sign_type=True)
+    try:
+        pub_key.verify(b64decode(sign), old_raw.encode("utf-8"),
+                       padding.PKCS1v15(), hashes.SHA256())
+        assert False, "签名不应匹配剔除 sign_type 的旧口径字符串"
+    except Exception:
+        pass
+
+
 # ---- Stripe ---------------------------------------------------------------
 
 def test_stripe_webhook_signature_and_parse():

@@ -9,7 +9,7 @@
   建连，全部失败返回 4503。
 - 计费：response.done 事件携带真实 usage（input/output/cached_tokens），
   按 token 口径计费（音频/工具流无字符口径可言）+ 记 usage_logs +
-  令牌额度累计。余额跌破 -max_overdraft 时主动断开，防无限欠费。
+  令牌额度累计。余额跌破「余额 + 超支额度」时主动断开，防无限欠费。
 - 双向泵：两个协程互转发，任一侧断开即清理另一侧。
 """
 import asyncio
@@ -108,14 +108,12 @@ async def _precheck(api_key_obj, model: str, token_str: str):
         ok, tp_reason = tokenpolicy.check_policy(key_hash, get_client_ip_ws(), model)
         if not ok:
             return None, None, _CLOSE_FORBIDDEN, f'token policy rejected: {tp_reason}'
-    # 余额预检：realtime 长连接无预扣点，至少保证不在已欠费状态接入
+    # 余额预检：realtime 长连接无预扣点，按「余额 + 超支额度」判定能否接入
     balence = float(users[0].get('balence') or 0.0)
     allow_od = bool(users[0].get('allow_overdraft'))
-    max_od = float(users[0].get('max_overdraft') or 0.0)
-    if balence < 0 and not allow_od:
-        return None, None, _CLOSE_PAYMENT_REQUIRED, 'Insufficient balence'
-    if balence < -max_od - 1e-9:
-        return None, None, _CLOSE_PAYMENT_REQUIRED, 'Insufficient balence (overdraft limit)'
+    allowance = float(users[0].get('max_overdraft') or 0.0) if allow_od else 0.0
+    if balence < -max(0.0, allowance) - 1e-9:
+        return None, None, _CLOSE_PAYMENT_REQUIRED, 'Insufficient balance'
     return mult, key_hash, None, None
 
 
@@ -142,6 +140,28 @@ async def realtime_proxy():
         await websocket.close(_CLOSE_UNAUTHORIZED, 'Invalid API key or OAuth access token')
         return
     owner = api_key_obj.owner
+
+    # 地域限制：WS 不经过 before_request，需在握手阶段单独判定
+    try:
+        from .. import geo_restriction as _geo
+        if _geo.is_enabled():
+            _ip = get_client_ip_ws()
+            _remote = str(getattr(websocket, 'remote_addr', '') or '')
+            _loc = _geo.resolve_location_ws(websocket.headers, _remote, _ip)
+            _verdict = _geo.check(_ip, '/v1/realtime', location=_loc)
+            if _verdict.get('reason') == 'unknown' and _geo.online_enabled():
+                _loc = await _geo.resolve_location_for_check(
+                    _ip, headers=websocket.headers, remote=_remote)
+                _verdict = _geo.check(_ip, '/v1/realtime', location=_loc)
+            if not _verdict.get('allowed'):
+                logging.warning(f"地域限制拒绝 WS：country={_loc.get('country') or 'unknown'} "
+                                f"region={_loc.get('region') or '-'} "
+                                f"reason={_verdict.get('reason')} client_ip={_ip}")
+                await websocket.accept()
+                await websocket.close(_CLOSE_FORBIDDEN, 'Not available in your region')
+                return
+    except Exception as e:
+        logging.error(f"realtime geo restriction check failed: {e}")
 
     # WS 路由无 request 上下文，认证后按用户标识限流（复用 chat 配额档）
     allowed, _ = _check_rate_limit('chat', key=f"user:{owner}")
@@ -230,13 +250,16 @@ async def realtime_proxy():
                 endpoint='realtime',
                 real_prompt_tokens=real_in, real_completion_tokens=real_out,
                 real_cache_hit_tokens=cached)
-            # 欠费保护：跌破 -max_overdraft 主动断开（防长连接无限欠费）
+            # 欠费保护：跌破「余额 + 超支额度」才断开（防长连接无限欠费）
             rows = await async_db_query(
-                "SELECT balence, max_overdraft FROM users WHERE user_name = ?", (owner,))
+                "SELECT balence, allow_overdraft, max_overdraft FROM users WHERE user_name = ?",
+                (owner,))
             bal = float((rows[0] or {}).get('balence') or 0.0) if rows else 0.0
-            max_od = float((rows[0] or {}).get('max_overdraft') or 0.0) if rows else 0.0
-            if bal < -max_od - 1e-9:
-                await websocket.close(_CLOSE_PAYMENT_REQUIRED, 'Insufficient balence')
+            allow_od = bool((rows[0] or {}).get('allow_overdraft')) if rows else False
+            allowance = (float((rows[0] or {}).get('max_overdraft') or 0.0)
+                         if allow_od else 0.0)
+            if bal < -max(0.0, allowance) - 1e-9:
+                await websocket.close(_CLOSE_PAYMENT_REQUIRED, 'Insufficient balance')
                 raise asyncio.CancelledError()
         except asyncio.CancelledError:
             raise

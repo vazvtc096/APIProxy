@@ -95,6 +95,34 @@ def test_normalize_upstream_payload_bad_priority():
     assert err == "priority must be an integer"
 
 
+def test_normalize_upstream_payload_raw_mode_default_off():
+    """原始模式默认关闭：老调用方不传该字段时行为不变。"""
+    norm, err = core._normalize_upstream_payload(
+        {"name": "up", "base_url": "x", "api_key": "k"})
+    assert err is None
+    assert norm["raw_mode"] is False
+
+
+def test_normalize_upstream_payload_raw_mode_on():
+    norm, err = core._normalize_upstream_payload(
+        {"name": "up", "base_url": "x", "api_key": "k", "raw_mode": True})
+    assert err is None
+    assert norm["raw_mode"] is True
+
+
+def test_normalize_upstream_payload_raw_mode_string_false():
+    """前端/脚本可能传字符串，'0' / 'false' / '' 必须判为关闭而不是真值。"""
+    for v in ('0', 'false', 'False', '', 0, None):
+        norm, err = core._normalize_upstream_payload(
+            {"name": "up", "base_url": "x", "api_key": "k", "raw_mode": v})
+        assert err is None
+        assert norm["raw_mode"] is False, f'{v!r} 应为 False'
+    for v in ('1', 'true', 'yes', 1, True):
+        norm, _ = core._normalize_upstream_payload(
+            {"name": "up", "base_url": "x", "api_key": "k", "raw_mode": v})
+        assert norm["raw_mode"] is True, f'{v!r} 应为 True'
+
+
 def test_concat_text_parts():
     assert core._concat_text_parts("plain") == "plain"
     assert core._concat_text_parts([{"text": "a"}, {"text": "b"}]) == "ab"

@@ -260,7 +260,54 @@ APIKEY = _get("apikey", "") or ""
 SESSION_SECRET = _get("SESSION_SECRET", "") or ""
 TOKEN_SECRET = _get("TOKEN_SECRET", "") or ""
 OAUTH_JWT_SECRET = _get("OAUTH_JWT_SECRET", "") or ""
-OAUTH_REGISTRATION_OPEN = _get_bool("OAUTH_REGISTRATION_OPEN", True)
+# 默认关闭：匿名动态注册会让任意访客往 oauth_clients 里写行，多 IP 即可绕过限流刷表。
+# 即便显式打开，/oauth/register 也强制要求登录（见 routes/oauth_routes.py）。
+OAUTH_REGISTRATION_OPEN = _get_bool("OAUTH_REGISTRATION_OPEN", False)
+
+# ---------- 注册式 OAuth 运行时参数 ----------
+# 与 SMTP_SETTINGS 同模式：config.yaml / 环境变量给初值，系统设置页热改后原地生效。
+# 消费方一律读这个字典，不要再读上面那个标量快照（热改会漂移）。
+OAUTH_SETTINGS = {
+    "grant_ttl_days": min(max(_get_int("OAUTH_GRANT_TTL_DAYS", 7), 1), 365),
+    "logo_max_kb": min(max(_get_int("OAUTH_LOGO_MAX_KB", 256), 16), 1024),
+    "registration_open": OAUTH_REGISTRATION_OPEN,
+    "max_apps_per_user": min(max(_get_int("OAUTH_MAX_APPS_PER_USER", 20), 1), 200),
+}
+
+# ---------- 挂载点（mount path） ----------
+# 服务被反向代理挂在域名的某个子路径下时（例如 https://example.com/apiproxy/），
+# 浏览器发出的请求、页面里的资源引用、跳转 Location 都会带上该前缀；
+# 而应用内部路由始终按根路径书写。此配置就是把两者对齐的「挂载点」。
+# 不填 / 填 "/" = 挂在域名根（历史行为，零影响）。
+_MOUNT_SEG_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
+
+
+def normalize_mount_path(value) -> str:
+    """把 MOUNT_PATH 规范化为 ""（挂在根）或 "/a/b"（无尾斜杠）。
+
+    接受 "proxy"、"/proxy"、"/proxy/"、"https://host/proxy/" 等写法。
+    含 ".."、空格、?、# 等非法内容时告警并降级为挂在根（不阻断启动）。
+    """
+    raw = "" if value is None else str(value).strip()
+    if not raw or raw in ("/", "."):
+        return ""
+    if "://" in raw:
+        from urllib.parse import urlparse as _urlparse
+        raw = _urlparse(raw).path or ""
+    segs = [s for s in raw.split("/") if s not in ("", ".")]
+    if not segs:
+        return ""
+    for s in segs:
+        if s == "..":
+            logging.warning(f"MOUNT_PATH 含 '..'，已忽略（按根路径处理）：{value!r}")
+            return ""
+        if not _MOUNT_SEG_RE.match(s):
+            logging.warning(f"MOUNT_PATH 含非法字符，已忽略（按根路径处理）：{value!r}")
+            return ""
+    return "/" + "/".join(segs)
+
+
+MOUNT_PATH = normalize_mount_path(_get("MOUNT_PATH", "") or "")
 
 # ---------- SMTP ----------
 # SMTP_SETTINGS 为运行时可变字典（系统设置页 WebUI 热改）；下面的 SMTP_* 常量
@@ -270,7 +317,7 @@ SMTP_SETTINGS = {
     "port": _get_int("SMTP_PORT", 465),
     "user": _get("SMTP_USER", "") or "",
     "pass": _get("SMTP_PASS", "") or "",
-    "from": _get("SMTP_FROM", "Cloud LLM API 代理"),
+    "from": _get("SMTP_FROM", "APIProxy"),
 }
 
 
@@ -589,6 +636,50 @@ def _resolve_upstream_api_key(name: str, configured_key: str) -> str:
     return os.getenv(env_var, "") or ""
 
 
+def _normalize_model_configs(raw):
+    """把「按模型的配置」规整为 {model: {能力字段...}}。
+
+    兼容三种写法：
+      1. model_configs: {"gpt-4o": {"modalities": [...], "thinking": true}}
+      2. models: [{"name": "gpt-4o", "modalities": [...]}, ...]
+      3. models: ["gpt-4o", ...]（纯字符串 -> 无特殊能力，默认 text/无思考）
+
+    除模态/思考外，还透传工具调用翻译层用到的可选字段：
+      tool_calls             : false 表示该模型不支持原生 Function Calling
+      tool_prompt_placement  : system | user | both（结构化工具提示词注入位置）
+      tool_translate         : 显式强制开/关翻译层
+    """
+    out = {}
+    def _one(name, cfg):
+        name = str(name or "").strip()
+        if not name:
+            return
+        cfg = cfg if isinstance(cfg, dict) else {}
+        mods = [str(x).strip() for x in (cfg.get("modalities") or ["text"]) if str(x).strip()]
+        one = {
+            "modalities": mods or ["text"],
+            "thinking": bool(cfg.get("thinking", False)),
+            "thinking_efforts": [str(x).strip() for x in (cfg.get("thinking_efforts") or []) if str(x).strip()],
+        }
+        # 可选字段：只在显式配置时写入，避免让默认结构变得嘈杂
+        if "tool_calls" in cfg:
+            one["tool_calls"] = bool(cfg["tool_calls"])
+        if "tool_prompt_placement" in cfg:
+            p = str(cfg["tool_prompt_placement"] or "").strip().lower()
+            one["tool_prompt_placement"] = p if p in ("system", "user", "both") else "system"
+        if "tool_translate" in cfg:
+            one["tool_translate"] = bool(cfg["tool_translate"])
+        out[name] = one
+    if isinstance(raw, dict):
+        for m, cfg in raw.items():
+            _one(m, cfg)
+    elif isinstance(raw, list):
+        for it in raw:
+            if isinstance(it, dict):
+                _one(it.get("name"), it)
+    return out
+
+
 def _normalize_upstreams(raw):
     """把配置中的 upstreams 规整为统一结构列表。"""
     ups = []
@@ -604,6 +695,10 @@ def _normalize_upstreams(raw):
                 weight = int(item.get("weight", 1))
             except (TypeError, ValueError):
                 weight = 1
+            # 结构化工具提示词注入位置，非法值一律回退 system
+            _pp = str(item.get("tool_prompt_placement") or "system").lower()
+            if _pp not in ("system", "user", "both"):
+                _pp = "system"
             ups.append({
                 "name": name,
                 "base_url": str(item.get("base_url") or BASEURL or "").strip(),
@@ -615,6 +710,14 @@ def _normalize_upstreams(raw):
                 # 多模态声明：vision: true 的上游才允许接收图片/音频请求
                 # （modality 预检测用；DB upstreams 表未加载该列时一律 False）
                 "vision": bool(item.get("vision", False)),
+                # 按模型的模态/思考能力（config.yaml 可写 model_configs，或 models 的 dict 形式）
+                "model_configs": _normalize_model_configs(item.get("model_configs") or item.get("models")),
+                # 原始模式：上游把思考内联在正文 <think>...</think> 里，出口改写为标准形状
+                "raw_mode": bool(item.get("raw_mode", False)),
+                # 工具调用能力：false = 不支持原生 Function Calling，改走双向翻译层
+                "tool_calls": bool(item.get("tool_calls", True)),
+                # 结构化工具提示词注入位置：system | user | both
+                "tool_prompt_placement": _pp,
             })
     # 若未配置任何 upstreams，用顶层 baseurl/apikey 兜底成单上游
     if not ups:
@@ -627,6 +730,10 @@ def _normalize_upstreams(raw):
                 "weight": 1,
                 "enabled": True,
                 "disabled_models": [],
+                "raw_mode": False,
+                "tool_calls": True,
+                "tool_prompt_placement": "system",
+                "model_configs": {},
             })
     return ups
 
@@ -666,6 +773,12 @@ ROUTING = {
 DEFAULT_LOCALE = (_env_str("APIPROXY_DEFAULT_LOCALE", "DEFAULT_LOCALE", "zh-CN")
                   or "zh-CN").strip()
 
+# ---------- WebSearch 后端 ----------
+# 历史上 tools/websearch.py 直接读裸环境变量 WEBSEARCH_BACKEND；这里收进 configs，
+# 让运维 WebUI 能热改（仍兼容旧的裸环境变量写法）。
+WEBSEARCH_BACKEND = (_env_str("APIPROXY_WEBSEARCH_BACKEND", "WEBSEARCH_BACKEND", "")
+                     or os.environ.get("WEBSEARCH_BACKEND") or "duckduckgo").strip().lower()
+
 # ---------- 多媒体计价（images / audio 端点；¥ 计价） ----------
 _media_raw = (PRICING.get("media") or {}) if isinstance(PRICING, dict) else {}
 MEDIA_PRICING = {
@@ -682,6 +795,31 @@ BALANCE_ALERT = {
     "threshold": float(_bal_alert_raw.get("threshold", 5.0)),          # 余额低于该值（¥）触发
     "cooldown_hours": max(1, int(_bal_alert_raw.get("cooldown_hours", 24))),  # 同一用户两次提醒最小间隔
     "email": bool(_bal_alert_raw.get("email", True)),                  # 是否同时发邮件（需 SMTP）
+}
+
+# ---------- 地域限制（按国家黑白名单；管理端可热改，WebUI 保存值优先） ----------
+_geo_raw = _RAW.get("geo_restriction", {}) or {}
+GEO_RESTRICTION = {
+    "enabled": bool(_geo_raw.get("enabled", False)),                   # 默认关闭
+    "mode": str(_geo_raw.get("mode", "blacklist")).strip().lower(),    # blacklist | whitelist
+    "countries": _geo_raw.get("countries", []) or [],                  # ISO 3166-1 alpha-2，如 CN
+    "regions": _geo_raw.get("regions", []) or [],                      # ISO 3166-2，如 CN-ZJ / US-CA
+    "cities": _geo_raw.get("cities", []) or [],                        # 城市名，大小写不敏感
+    "unknown": str(_geo_raw.get("unknown", "allow")).strip().lower(),  # 未知国家：allow | block
+}
+# 本地 MaxMind GeoLite2 库路径（不经 Cloudflare 时用；空 = 不启用）
+GEOIP_DB_PATH = str(_RAW.get("geoip_db_path", "") or "")
+
+# ---------- 地域在线查询（本地拿不到国家时兜底；默认关闭，涉及把客户端 IP 发给第三方） ----------
+_geo_lookup_raw = _RAW.get("geo_lookup", {}) or {}
+GEO_LOOKUP = {
+    "enabled": bool(_geo_lookup_raw.get("enabled", False)),
+    # ip-api | ipapi | ipwho | custom（custom 用 url_template，支持 {ip} / {token}）
+    "provider": str(_geo_lookup_raw.get("provider", "ip-api")).strip().lower(),
+    "url_template": str(_geo_lookup_raw.get("url_template", "") or ""),
+    "token": str(_geo_lookup_raw.get("token", "") or ""),
+    "timeout": float(_geo_lookup_raw.get("timeout", 1.5)),            # 单次查询超时（秒）
+    "cache_ttl_hours": int(_geo_lookup_raw.get("cache_ttl_hours", 24)),  # 结果缓存时长
 }
 
 # ---------- PostgreSQL 定时备份（pg_backup.py 使用；仅 DB_TYPE=postgres 时生效） ----------
@@ -744,6 +882,14 @@ PLAYGROUND = {
     "context_limit": int(_pg_raw.get("context_limit", 0)),
     # 单条消息落库最大字符数；0 = 不限制
     "msg_max_len": int(_pg_raw.get("msg_max_len", 0)),
+    # 发送时自动注入的平台身份提示词（告诉模型它来自 APIProxy 的对话调试台、
+    # 有哪些能力）。与会话自定义 system_prompt 叠加，不覆盖。
+    # 设为空字符串可关闭；config.yaml 的 playground.env_prompt 或环境变量可覆盖。
+    "env_prompt": str(_pg_raw.get("env_prompt",
+        "你正在 APIProxy 的「对话」调试台中为用户提供帮助。APIProxy 是一个 LLM API 网关，"
+        "支持多模型切换、流式输出、工具调用（联网搜索、网页抓取）以及按量计费。"
+        "你通过统一的 OpenAI 兼容接口被调用，用户可随时切换模型；"
+        "如被问及自身来源或能力，请据此如实说明，不要伪装成其他产品。")),
 }
 
 # ---------- 在线支付（可配置多支付方式） ----------
@@ -807,6 +953,10 @@ def apply_cli_overrides(overrides: dict) -> None:
     # 派生值修正
     if provided & {"SMTP_USER", "SMTP_PASS"}:
         g["SMTP_CONFIGURED"] = bool(g.get("SMTP_USER") and g.get("SMTP_PASS"))
+
+    if "OAUTH_REGISTRATION_OPEN" in provided:
+        # 热路径读的是 OAUTH_SETTINGS，CLI 覆盖必须同步过去
+        g["OAUTH_SETTINGS"]["registration_open"] = bool(g["OAUTH_REGISTRATION_OPEN"])
 
     if "WAF_ALLOWED_HOSTS" in provided:
         raw = g["WAF_ALLOWED_HOSTS"]

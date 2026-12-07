@@ -167,6 +167,25 @@ def ensure_upstream_columns():
                 cur.execute("ALTER TABLE upstreams ADD COLUMN weight INTEGER DEFAULT 1")
             except Exception:
                 pass
+            # 按模型的模态/思考能力（JSON 字符串；空 = 全部默认 text、无思考）
+            try:
+                cur.execute("ALTER TABLE upstreams ADD COLUMN model_configs TEXT DEFAULT ''")
+            except Exception:
+                pass
+            # 原始模式（上游把思考内联在正文 <think>...</think> 里，出口改写为标准形状）
+            try:
+                cur.execute("ALTER TABLE upstreams ADD COLUMN raw_mode INTEGER DEFAULT 0")
+            except Exception:
+                pass
+            # 工具调用能力 / 结构化工具提示词位置（双向翻译层）
+            try:
+                cur.execute("ALTER TABLE upstreams ADD COLUMN tool_calls INTEGER DEFAULT 1")
+            except Exception:
+                pass
+            try:
+                cur.execute("ALTER TABLE upstreams ADD COLUMN tool_prompt_placement TEXT DEFAULT 'system'")
+            except Exception:
+                pass
             try:
                 conn.commit()
             except Exception:
@@ -259,16 +278,66 @@ def select_upstream(model: str, requested_name: str = None):
     return cands[0][0], cands[0][1]
 
 
-def upstream_supports_vision(upstream_name: str) -> bool:
-    """上游是否声明支持多模态（视觉）输入。
+def is_raw_mode(upstream_name: str) -> bool:
+    """该上游是否开启「原始模式」（出口需把内联 <think> 思考块改写为标准形状）。
 
-    上游条目可选键 vision: true 声明（config.yaml 或未来 DB 扩展）；
-    未声明一律视为纯文本上游——modality 预检测将拒绝携带图片/音频的请求。
+    上游不存在或未声明一律返回 False —— 默认关闭，行为与加该开关前一致。
+    """
+    if not upstream_name:
+        return False
+    for u in configs.UPSTREAMS:
+        if u.get("name") == upstream_name:
+            return bool(u.get("raw_mode", False))
+    return False
+
+
+def upstream_supports_vision(upstream_name: str, model: str = None) -> bool:
+    """上游（或指定模型）是否支持多模态输入。
+
+    - 指定 model 且该上游有按模型配置：以 modalities 是否含非文本为准；
+    - 否则回退到上游级 vision 声明；都未声明则视为纯文本。
     """
     for u in configs.UPSTREAMS:
         if u.get("name") == upstream_name:
+            if model:
+                cfg = (u.get("model_configs") or {}).get(model)
+                if cfg:
+                    return any(m in ("image", "audio", "video", "file")
+                               for m in (cfg.get("modalities") or []))
             return bool(u.get("vision", False))
     return False
+
+
+def model_capabilities(model: str) -> dict:
+    """聚合某模型在所有可用上游上的能力（模态并集 / 思考 / 强度并集）。"""
+    mods, efforts = set(), set()
+    thinking = False
+    for u in configs.UPSTREAMS:
+        if not u.get("enabled"):
+            continue
+        if model in (u.get("disabled_models") or []):
+            continue
+        cat = _UPSTREAM_MODELS.get(u.get("name"))
+        if cat is not None and model not in cat:
+            continue
+        cfg = (u.get("model_configs") or {}).get(model)
+        if cfg:
+            mods.update(cfg.get("modalities") or [])
+            thinking = thinking or bool(cfg.get("thinking"))
+            efforts.update(cfg.get("thinking_efforts") or [])
+        else:
+            mods.add("text")
+            if u.get("vision"):
+                mods.add("image")
+    if not mods:
+        mods = {"text"}
+    order = ("text", "image", "audio", "video", "file")
+    return {
+        "model": model,
+        "modalities": [m for m in order if m in mods],
+        "thinking": thinking,
+        "thinking_efforts": [e for e in ("low", "medium", "high", "ultra", "extreme") if e in efforts],
+    }
 
 
 async def refresh_models(force: bool = False) -> list:
@@ -363,7 +432,7 @@ def reload_upstreams_from_db():
         try:
             cur = conn.cursor()
             cur.execute(
-                "SELECT name, base_url, api_key, api_keys, priority, weight, enabled, disabled_models "
+                "SELECT name, base_url, api_key, api_keys, priority, weight, enabled, disabled_models, model_configs, raw_mode, tool_calls, tool_prompt_placement "
                 "FROM upstreams ORDER BY priority ASC, name ASC"
             )
             rows = cur.fetchall()
@@ -390,6 +459,16 @@ def reload_upstreams_from_db():
             extra_keys = [str(x).strip() for x in ak if str(x).strip()]
         else:
             extra_keys = []
+        # 按模型能力（JSON 字符串 -> dict）
+        _mc_raw = r["model_configs"] if "model_configs" in r.keys() else ""
+        _mc = {}
+        if _mc_raw:
+            try:
+                import json as _json
+                _mc = configs._normalize_model_configs(
+                    _json.loads(_mc_raw) if isinstance(_mc_raw, str) else _mc_raw)
+            except Exception:
+                _mc = {}
         ups.append({
             "name": r["name"],
             "base_url": r["base_url"] or "",
@@ -399,6 +478,15 @@ def reload_upstreams_from_db():
             "weight": max(0, int((r["weight"] if "weight" in r.keys() and r["weight"] is not None else 1))),
             "enabled": bool(int(r["enabled"] if r["enabled"] is not None else 1)),
             "disabled_models": disabled,
+            "model_configs": _mc,
+            # 原始模式：上游内联 <think> 思考块，出口改写为标准 reasoning_content
+            "raw_mode": bool(int((r["raw_mode"] if "raw_mode" in r.keys() and r["raw_mode"] is not None else 0))),
+            # 工具调用能力：0 = 不支持原生 FC，改走双向翻译层（默认 1 = 支持）
+            "tool_calls": bool(int((r["tool_calls"] if "tool_calls" in r.keys() and r["tool_calls"] is not None else 1))),
+            # 结构化工具提示词注入位置
+            "tool_prompt_placement": (lambda p: p if p in ("system", "user", "both") else "system")(
+                str(r["tool_prompt_placement"] or "system").lower()
+                if "tool_prompt_placement" in r.keys() else "system"),
         })
     configs.UPSTREAMS = ups
     _CLIENTS.clear()

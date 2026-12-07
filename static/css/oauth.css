@@ -1,0 +1,510 @@
+/* ==========================================================================
+   OAuth 授权流程页（授权确认 / 登录以授权 / 设备授权 / 授权完成）
+   --------------------------------------------------------------------------
+   视觉遵循 BRAND.md：深靛蓝 Deep Indigo #1E2238 / 深底 #0F1226
+   + 电光青 Electric Cyan #22D3EE → #38BDF8（仅作强调，不大面积铺青）。
+   历史版本是 GitHub 授权页的灰底/绿按钮/圆锁图标仿制，与本平台识别无关，已废弃。
+   本文件被 4 个 oauth_*.html 共享；主题跟随平台 html[data-theme="dark"]。
+   ========================================================================== */
+
+:root {
+  --oa-bg: #f4f7fc;
+  --oa-glow-a: rgba(34, 211, 238, .20);
+  --oa-glow-b: rgba(56, 189, 248, .14);
+  --oa-card: #ffffff;
+  --oa-card-br: #e2e8f2;
+  --oa-tx: #161a2e;
+  --oa-tx2: #5b6478;
+  --oa-tx3: #8b94a8;
+  --oa-accent: #22d3ee;
+  --oa-accent2: #38bdf8;
+  --oa-accent-ink: #04202e;
+  --oa-danger: #e11d48;
+  --oa-danger-bg: rgba(225, 29, 72, .06);
+  --oa-danger-br: rgba(225, 29, 72, .22);
+  --oa-ok: #0e9f6e;
+  --oa-input: #fafbfd;
+  --oa-chip: #f3f6fb;
+  --oa-shadow: 0 24px 60px -20px rgba(22, 26, 46, .28), 0 2px 8px rgba(22, 26, 46, .04);
+}
+
+html[data-theme="dark"] {
+  --oa-bg: #0b0f19;
+  --oa-glow-a: rgba(34, 211, 238, .18);
+  --oa-glow-b: rgba(45, 70, 140, .34);
+  --oa-card: #141830;
+  --oa-card-br: rgba(255, 255, 255, .09);
+  --oa-tx: #eafbff;
+  --oa-tx2: #9ba6c2;
+  --oa-tx3: #6c7794;
+  --oa-input: #1a1f3d;
+  --oa-chip: #1c2242;
+  --oa-shadow: 0 24px 64px -20px rgba(0, 0, 0, .78);
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: var(--oa-bg);
+  color: var(--oa-tx);
+  min-height: 100vh;
+  display: flex;
+  /* 顶部对齐 + .oa-wrap margin:auto：内容不满一屏时垂直居中，
+     内容超过一屏时自动退化为顶部对齐（避免 flex 居中把顶部裁出视口） */
+  align-items: flex-start;
+  justify-content: center;
+  padding: 40px 20px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 背景光斑：只作氛围，不抢内容 */
+.oa-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.oa-bg::before,
+.oa-bg::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(90px);
+}
+.oa-bg::before {
+  width: 520px; height: 520px;
+  background: var(--oa-glow-a);
+  top: -180px; right: -140px;
+}
+.oa-bg::after {
+  width: 460px; height: 460px;
+  background: var(--oa-glow-b);
+  bottom: -160px; left: -120px;
+}
+
+.oa-wrap {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 460px;
+  margin: auto;
+}
+.oa-wrap.oa-narrow { max-width: 400px; }
+
+/* 品牌标识：磁贴版 logo（跨场景统一）+ 「API」深靛蓝 / 「Proxy」电光青 */
+.oa-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.oa-brand img {
+  width: 34px; height: 34px;
+  display: block;
+  border-radius: 9px;
+  box-shadow: 0 6px 18px rgba(34, 211, 238, .22);
+}
+.oa-brand-tx {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -.2px;
+  color: #1e2238;
+}
+.oa-brand-tx i { font-style: normal; color: #0aa5c4; }
+html[data-theme="dark"] .oa-brand-tx { color: #eafbff; }
+html[data-theme="dark"] .oa-brand-tx i { color: var(--oa-accent); }
+
+/* 卡片 */
+.oa-card {
+  position: relative;
+  background: var(--oa-card);
+  border: 1px solid var(--oa-card-br);
+  border-radius: 18px;
+  padding: 30px 28px 26px;
+  box-shadow: var(--oa-shadow);
+  overflow: hidden;
+  animation: oa-rise .38s cubic-bezier(.22, .61, .36, 1) both;
+}
+/* 顶部一条电光青细带：品牌的「网关」暗示，不做成大色块 */
+.oa-card::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--oa-accent), var(--oa-accent2));
+}
+@keyframes oa-rise {
+  from { opacity: 0; transform: translateY(14px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oa-card { animation: none; }
+}
+
+.oa-card > .oa-center { text-align: center; }
+
+/* 被授权应用的图标与名称（应用自己上传的 logo，来自服务端库） */
+.oa-app-logo {
+  width: 58px; height: 58px;
+  border-radius: 16px;
+  display: block;
+  margin: 0 0 14px;
+  object-fit: cover;
+  background: var(--oa-chip);
+  border: 1px solid var(--oa-card-br);
+}
+/* 居中版式（登录以授权 / 设备授权）里图标也居中 */
+.oa-head .oa-app-logo,
+.oa-center .oa-app-logo { margin-left: auto; margin-right: auto; }
+span.oa-app-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--oa-accent-ink);
+  background: linear-gradient(135deg, var(--oa-accent), var(--oa-accent2));
+  border: 0;
+  box-shadow: 0 10px 24px -14px rgba(34, 211, 238, .9);
+}
+.oa-app-desc {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--oa-tx3);
+}
+
+h1 {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -.2px;
+  line-height: 1.35;
+  margin-bottom: 8px;
+}
+.oa-sub {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--oa-tx2);
+}
+.oa-sub b { color: var(--oa-tx); font-weight: 600; }
+
+/* 应用标识 chip */
+.oa-client {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 18px 0 4px;
+  padding: 9px 12px;
+  background: var(--oa-chip);
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--oa-tx3);
+}
+.oa-client code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--oa-tx2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 62%;
+}
+
+/* 权限列表 */
+.oa-scope-head {
+  margin: 20px 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--oa-tx3);
+}
+.oa-scopes { list-style: none; }
+.oa-scope {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--oa-card-br);
+}
+.oa-scope:last-child { border-bottom: none; }
+.oa-ico {
+  flex: 0 0 auto;
+  width: 26px; height: 26px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(34, 211, 238, .13);
+  color: #0aa5c4;
+  margin-top: 1px;
+}
+.oa-ico svg { width: 15px; height: 15px; display: block; }
+.oa-scope-body { min-width: 0; }
+.oa-scope-name {
+  display: block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--oa-tx);
+  margin-bottom: 2px;
+}
+.oa-scope-desc {
+  display: block;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--oa-tx2);
+}
+
+/* 高危权限：红色只用于这一块，避免整页发红 */
+.oa-scope.is-danger .oa-ico {
+  background: var(--oa-danger-bg);
+  color: var(--oa-danger);
+}
+.oa-scope.is-danger .oa-scope-name { color: var(--oa-danger); }
+
+.oa-alert {
+  display: flex;
+  gap: 10px;
+  margin: 18px 0 0;
+  padding: 12px 14px;
+  background: var(--oa-danger-bg);
+  border: 1px solid var(--oa-danger-br);
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--oa-danger);
+}
+.oa-alert svg { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 2px; }
+
+/* 表单 */
+.oa-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 14px;
+  text-align: left;
+}
+.oa-field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--oa-tx);
+}
+.oa-field input {
+  width: 100%;
+  padding: 11px 14px;
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--oa-tx);
+  background: var(--oa-input);
+  border: 1.5px solid var(--oa-card-br);
+  border-radius: 10px;
+  outline: none;
+  transition: border-color .18s, box-shadow .18s, background .18s;
+}
+.oa-field input::placeholder { color: var(--oa-tx3); }
+.oa-field input:focus {
+  border-color: var(--oa-accent);
+  background: var(--oa-card);
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, .16);
+}
+.oa-field input.oa-code {
+  text-align: center;
+  letter-spacing: .22em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+/* 按钮：主操作用电光青渐变 + 深色字（青底上深字对比度最高） */
+.oa-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 22px;
+}
+.oa-btn {
+  width: 100%;
+  padding: 12px 16px;
+  font-family: inherit;
+  font-size: 14.5px;
+  font-weight: 600;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: transform .15s, box-shadow .2s, background .2s, border-color .2s;
+}
+.oa-btn:focus-visible {
+  outline: 2px solid var(--oa-accent2);
+  outline-offset: 2px;
+}
+.oa-btn-primary {
+  color: var(--oa-accent-ink);
+  background: linear-gradient(135deg, var(--oa-accent), var(--oa-accent2));
+  box-shadow: 0 10px 24px -10px rgba(34, 211, 238, .75);
+}
+.oa-btn-primary:hover { transform: translateY(-1px); box-shadow: 0 14px 28px -10px rgba(34, 211, 238, .85); }
+.oa-btn-primary:active { transform: translateY(0); }
+.oa-btn-ghost {
+  color: var(--oa-tx2);
+  background: transparent;
+  border-color: var(--oa-card-br);
+}
+.oa-btn-ghost:hover { color: var(--oa-tx); border-color: var(--oa-tx3); background: var(--oa-chip); }
+.oa-btn-danger {
+  color: var(--oa-danger);
+  background: transparent;
+  border-color: var(--oa-danger-br);
+}
+.oa-btn-danger:hover { background: var(--oa-danger-bg); }
+
+/* 提示 / 状态 */
+.oa-err {
+  margin-bottom: 14px;
+  padding: 10px 13px;
+  font-size: 13px;
+  line-height: 1.55;
+  text-align: left;
+  color: var(--oa-danger);
+  background: var(--oa-danger-bg);
+  border: 1px solid var(--oa-danger-br);
+  border-radius: 10px;
+}
+.oa-note {
+  margin-top: 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--oa-tx3);
+}
+.oa-mark {
+  width: 54px; height: 54px;
+  margin: 0 auto 16px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.oa-mark svg { width: 26px; height: 26px; }
+.oa-mark.ok {
+  color: #04202e;
+  background: linear-gradient(135deg, var(--oa-accent), var(--oa-accent2));
+  box-shadow: 0 10px 26px -10px rgba(34, 211, 238, .8);
+}
+.oa-mark.bad { color: var(--oa-danger); background: var(--oa-danger-bg); border: 1px solid var(--oa-danger-br); }
+.oa-mark.wait { background: var(--oa-chip); border: 1px solid var(--oa-card-br); }
+
+/* 页内小标题块与引导句（登录以授权 / 设备授权） */
+.oa-head { text-align: center; margin-bottom: 20px; }
+.oa-head h1 { margin-bottom: 0; }
+.oa-lead {
+  margin-top: 6px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--oa-tx2);
+}
+.oa-lead b { color: var(--oa-tx); font-weight: 600; }
+
+/* 换取令牌时的等待指示 */
+.oa-spin {
+  width: 22px; height: 22px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(34, 211, 238, .22);
+  border-top-color: var(--oa-accent);
+  animation: oa-rot .8s linear infinite;
+}
+@keyframes oa-rot { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .oa-spin { animation-duration: 2.4s; }
+}
+
+.oa-foot {
+  margin-top: 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--oa-tx3);
+}
+
+/* 授权完成页里的令牌详情 */
+.oa-detail { margin-top: 16px; text-align: left; }
+.oa-detail summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: #0aa5c4;
+}
+.oa-detail pre {
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #0f1226;
+  color: #d8e6ff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow: auto;
+  word-break: break-all;
+}
+
+@media (max-width: 480px) {
+  body { padding: 24px 14px; }
+  .oa-card { padding: 24px 18px 20px; border-radius: 16px; }
+  h1 { font-size: 18px; }
+}
+
+/* ==========================================================================
+   暗色主题防线
+   --------------------------------------------------------------------------
+   平台主题系统（middleware/security_middleware.py::_THEME_DARK_CSS）会用
+   `html[data-theme="dark"] div, span, p, li, label { color:#e6ebf4 !important }`
+   这类通配 !important 规则把整页文字刷白，抹掉授权页的层级灰阶和高危红色警示。
+   这里用更高特异性 + !important 把 oa-* 的颜色抢回来；
+   只在本页生效，不影响其它页面。
+   ========================================================================== */
+html[data-theme="dark"] .oa-wrap h1,
+html[data-theme="dark"] .oa-wrap .oa-sub b,
+html[data-theme="dark"] .oa-wrap .oa-lead b,
+html[data-theme="dark"] .oa-wrap .oa-scope-name,
+html[data-theme="dark"] .oa-wrap label {
+  color: var(--oa-tx) !important;
+}
+html[data-theme="dark"] .oa-wrap .oa-sub,
+html[data-theme="dark"] .oa-wrap .oa-lead,
+html[data-theme="dark"] .oa-wrap .oa-scope-desc,
+html[data-theme="dark"] .oa-wrap .oa-client code,
+html[data-theme="dark"] .oa-wrap .oa-btn-ghost {
+  color: var(--oa-tx2) !important;
+}
+html[data-theme="dark"] .oa-wrap .oa-scope-head,
+html[data-theme="dark"] .oa-wrap .oa-client,
+html[data-theme="dark"] .oa-wrap .oa-foot,
+html[data-theme="dark"] .oa-wrap .oa-note,
+html[data-theme="dark"] .oa-wrap .oa-app-desc {
+  color: var(--oa-tx3) !important;
+}
+/* 红色语义必须保住：高危 scope、警示条、错误提示 */
+html[data-theme="dark"] .oa-wrap .oa-scope.is-danger .oa-scope-name,
+html[data-theme="dark"] .oa-wrap .oa-alert,
+html[data-theme="dark"] .oa-wrap .oa-err,
+html[data-theme="dark"] .oa-wrap .oa-btn-danger {
+  color: var(--oa-danger) !important;
+}
+html[data-theme="dark"] .oa-wrap .oa-btn-primary { color: var(--oa-accent-ink) !important; }
+/* 输入框：注入规则会改掉背景/边框，这里按本页配色固定 */
+html[data-theme="dark"] .oa-field input {
+  background: var(--oa-input) !important;
+  color: var(--oa-tx) !important;
+  border-color: var(--oa-card-br) !important;
+}
+html[data-theme="dark"] .oa-field input:focus {
+  background: var(--oa-card) !important;
+  border-color: var(--oa-accent) !important;
+}
+html[data-theme="dark"] .oa-field input::placeholder { color: var(--oa-tx3) !important; }
+/* 应用标识里的 code 不该有色块 */
+html[data-theme="dark"] .oa-client code {
+  background: transparent !important;
+  border: 0 !important;
+}

@@ -268,7 +268,12 @@ def _debug_console_cmd_help(conn, cur, args) -> dict:
     whitelist add <ip> [note] [bypass]   加入白名单（bypass 默认 all，可选 blacklist/autoban/account_ban/ratelimit/device_ban 组合）
     whitelist remove <ip>                移除白名单
     whitelist list                       列出白名单
-    whitelist check <ip>                 检查 IP 是否命中白名单"""
+    whitelist check <ip>                 检查 IP 是否命中白名单
+
+  服务控制：
+    force_stop confirm           强制结束服务进程（跳过优雅停机，会截断在途请求）
+    restart confirm              强制重启（看门狗以相同参数重新拉起，会截断在途请求）
+                                 两条命令不带 confirm 只显示警告，不会执行"""
     return {'success': True, 'output': output, 'data': {}}
             
             # ==================== 状态 ====================
@@ -950,6 +955,119 @@ def _debug_console_cmd_whitelist(conn, cur, args) -> dict:
     else:
         return {'success': False, 'output': f'未知子命令：{sub}（支持 add/remove/list/check）', 'data': {}}
             
+            # ==================== 强制停止 ====================
+
+
+def _debug_console_cmd_force_stop(conn, cur, args) -> dict:
+    """立即强制结束服务进程（跳过 Hypercorn 优雅停机）。
+
+    用途：服务因长连接（SSE / WebSocket / 长在途请求）卡在优雅停机时，用它直接退出。
+    两个必须注意的点：
+    - 必须显式带 `confirm`，否则只返回警告（误触代价是整个服务立刻中断）。
+    - `os._exit` 不会触发 atexit，单实例锁不会被自动释放，下次启动会 fail-fast；
+      所以退出前手动 release 一次。
+    """
+    if not args or str(args[0]).strip().lower() != 'confirm':
+        return {'success': False,
+                'output': ('危险操作：这会立刻结束服务进程，正在进行的请求与 LLM 流式响应会被截断。\n'
+                           '确认无误请执行：force_stop confirm'),
+                'data': {}}
+
+    import os as _os
+    import threading as _threading
+    import time as _time
+    import logging as _logging
+
+    _logging.critical('[Debug Console] force_stop confirm：0.5 秒后强制结束服务进程')
+
+    def _kill():
+        _time.sleep(0.5)                  # 留时间把响应发回客户端
+        try:
+            from .instance_lock import release as _release_lock
+            _release_lock()                # os._exit 不跑 atexit，必须手动放锁
+        except Exception:
+            pass
+        try:
+            _logging.shutdown()
+        except Exception:
+            pass
+        _os._exit(0)
+
+    _threading.Thread(target=_kill, daemon=True, name='dc-force-stop').start()
+    return {'success': True,
+            'output': '强制停止已执行：0.5 秒后进程直接退出，跳过优雅停机。',
+            'data': {'graceful': False}}
+
+
+def _debug_console_cmd_restart(conn, cur, args) -> dict:
+    """强制重启服务：派生独立看门狗进程，由它在旧进程退出后拉起新进程。
+
+    为什么需要看门狗：当前进程 os._exit 之后就没有人能再启动它了；而新进程又必须
+    等旧进程释放监听端口，所以只能先起一个独立进程，让它稍等再 spawn。
+
+    安全设计：看门狗派生失败时**不退出**当前进程 —— 否则「重启」会变成「停机」。
+    同样需要 confirm、同样要在 os._exit 前手动释放单实例锁。
+    """
+    if not args or str(args[0]).strip().lower() != 'confirm':
+        return {'success': False,
+                'output': ('危险操作：会立即结束并以相同参数重新启动服务，'
+                           '正在进行的请求与 LLM 流式响应会被截断。\n'
+                           '确认无误请执行：restart confirm'),
+                'data': {}}
+
+    import os as _os
+    import sys as _sys
+    import json as _json
+    import subprocess as _subprocess
+    import threading as _threading
+    import time as _time
+    import logging as _logging
+
+    _logging.critical('[Debug Console] restart confirm：准备派生重启看门狗')
+
+    def _restart():
+        _time.sleep(0.5)                  # 留时间把响应发回客户端
+        try:
+            py = _sys.executable
+            cwd = _os.getcwd()
+            # 保留启动时的命令行参数，丢掉任何历史 restart 标记
+            extras = [a for a in _sys.argv[1:] if not a.startswith('--restart')]
+            payload = _json.dumps({'argv': [py, '-m', 'APIProxy'] + extras, 'cwd': cwd})
+            watchdog = (
+                "import json,os,subprocess,tempfile\n"
+                "cfg=json.loads(os.environ['APX_RESTART_PAYLOAD'])\n"
+                "import time; time.sleep(1.5)\n"   # 等旧进程退出、端口释放
+                "f=open(os.path.join(tempfile.gettempdir(),'apiproxy-restart.log'),'ab',buffering=0)\n"
+                "subprocess.Popen(cfg['argv'], cwd=cfg['cwd'], env=os.environ.copy(),\n"
+                "                 stdout=f, stderr=f,\n"
+                "                 creationflags=getattr(subprocess,'DETACHED_PROCESS',0))\n"
+            )
+            env = _os.environ.copy()
+            env['APX_RESTART_PAYLOAD'] = payload
+            _subprocess.Popen([py, '-c', watchdog], cwd=cwd, env=env,
+                             stdout=_subprocess.DEVNULL, stderr=_subprocess.DEVNULL,
+                             creationflags=getattr(_subprocess, 'DETACHED_PROCESS', 0))
+        except Exception as e:
+            _logging.critical(f'[Debug Console] 重启看门狗启动失败，已取消重启：{e}')
+            return                         # 拉不起新进程就绝不能停掉当前进程
+        try:
+            from .instance_lock import release as _release_lock
+            _release_lock()
+        except Exception:
+            pass
+        try:
+            _logging.shutdown()
+        except Exception:
+            pass
+        _os._exit(0)
+
+    _threading.Thread(target=_restart, daemon=True, name='dc-restart').start()
+    return {'success': True,
+            'output': ('重启已执行：看门狗将在约 2 秒后以相同参数拉起新进程，'
+                       '当前进程立即退出。新进程日志追加到系统临时目录的 apiproxy-restart.log。'),
+            'data': {'graceful': False}}
+
+
             # ==================== 未知命令 ====================
 
 
@@ -979,6 +1097,8 @@ _DEBUG_CONSOLE_HANDLERS = {
     'gen_debug_console_key': _debug_console_cmd_gen_debug_console_key,
     'revoke_debug_console_key': _debug_console_cmd_revoke_debug_console_key,
     'whitelist': _debug_console_cmd_whitelist,
+    'force_stop': _debug_console_cmd_force_stop,
+    'restart': _debug_console_cmd_restart,
 }
 
 def _execute_debug_console_command_sync(command: str, args: list = None) -> dict:

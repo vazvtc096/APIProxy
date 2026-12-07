@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" role="img" aria-label="APIProxy logo mark (white)">
+  <!-- Monochrome reverse variant for dark backgrounds -->
+  <path d="M100 20 L160 56 L160 130 L100 182 L40 130 L40 56 Z"
+        fill="#FFFFFF" fill-opacity="0.10" stroke="#FFFFFF" stroke-width="3"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M66 74 L96 100 L66 126"/>
+    <path d="M86 74 L116 100 L86 126"/>
+  </g>
+  <circle cx="124" cy="100" r="9" fill="#FFFFFF"/>
+</svg>

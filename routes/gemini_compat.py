@@ -19,6 +19,7 @@ from .. import oauth
 from ..apikey import APIKey, _hash_apikey
 from .. import user_groups, tokenpolicy, parampolicy, upstreams
 from ..cloudflare import get_client_ip
+from ..utils.errors import error_status, error_meta
 
 gemini_bp = Blueprint('gemini_compat', __name__)
 
@@ -116,46 +117,67 @@ async def gemini_generate(modelpath: str):
         try:
             result = await future
         except ValueError as e:
-            return jsonify({'error': {'code': 400, 'message': str(e)}}), 400
+            # 余额不足/预算超限 -> 402；参数类错误仍 400
+            _st = error_status(e)
+            _err = {'code': _st, 'message': str(e), 'status': 'RESOURCE_EXHAUSTED' if _st == 402 else 'INVALID_ARGUMENT'}
+            if error_meta(e).get('code'):
+                _err['details'] = [{'reason': error_meta(e)['code']}]
+            return jsonify({'error': _err}), _st
         except Exception:
             logging.exception("gemini generate error")
             return jsonify({'error': {'code': 500, 'message': 'Service temporarily unavailable'}}), 500
         return jsonify(openai_to_gemini(result, model)), 200
 
     # ---- 流式：OpenAI chunk 流 -> Gemini SSE ----
+    # 客户端中断沿用标准语义（断开 SSE 连接），这里只负责把「断开」转达给 worker，
+    # 让它立刻收手上游，而不是把剩余内容读完继续烧 token。
+    cancel_event = asyncio.Event()
     chunk_queue = asyncio.Queue()
     task_data = {'stream': True, 'chunk_queue': chunk_queue, 'apikey_obj': api_key_obj,
-                 'req_data': req_data, 'price_multiplier': _mult, 'key_hash': _key_hash}
+                 'req_data': req_data, 'price_multiplier': _mult, 'key_hash': _key_hash,
+                 'cancel_event': cancel_event}
     await queue.put(task_data)
 
     async def generate():
         last_usage = None
         keepalive_timeout = 15
-        while True:
-            try:
-                ctype, cdata = await asyncio.wait_for(chunk_queue.get(), timeout=keepalive_timeout)
-            except asyncio.TimeoutError:
-                yield ": ping\n\n"
-                continue
-            if ctype == 'done':
-                if last_usage:
-                    yield gemini_sse({'usageMetadata': last_usage, 'modelVersion': model})
-                yield "data: [DONE]\n\n"
-                break
-            if ctype == 'error':
-                yield gemini_sse({'error': {'code': 500, 'message': str(cdata)}})
-                return
-            chunk = cdata or {}
-            if chunk.get('usage'):
-                u = chunk['usage']
-                last_usage = {
-                    'promptTokenCount': int(u.get('prompt_tokens') or 0),
-                    'candidatesTokenCount': int(u.get('completion_tokens') or 0),
-                    'totalTokenCount': int(u.get('total_tokens') or 0),
-                }
-            gchunk = openai_chunk_to_gemini(chunk, model)
-            if gchunk:
-                yield gemini_sse(gchunk)
+        finished = False
+        try:
+            while True:
+                try:
+                    ctype, cdata = await asyncio.wait_for(chunk_queue.get(), timeout=keepalive_timeout)
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+                    continue
+                if ctype == 'done':
+                    finished = True
+                    if last_usage:
+                        yield gemini_sse({'usageMetadata': last_usage, 'modelVersion': model})
+                    yield "data: [DONE]\n\n"
+                    break
+                if ctype == 'cancelled':
+                    # 被打断：给 Gemini 客户端一个标准结束标记
+                    finished = True
+                    yield "data: [DONE]\n\n"
+                    return
+                if ctype == 'error':
+                    finished = True
+                    yield gemini_sse({'error': {'code': 500, 'message': str(cdata)}})
+                    return
+                chunk = cdata or {}
+                if chunk.get('usage'):
+                    u = chunk['usage']
+                    last_usage = {
+                        'promptTokenCount': int(u.get('prompt_tokens') or 0),
+                        'candidatesTokenCount': int(u.get('completion_tokens') or 0),
+                        'totalTokenCount': int(u.get('total_tokens') or 0),
+                    }
+                gchunk = openai_chunk_to_gemini(chunk, model)
+                if gchunk:
+                    yield gemini_sse(gchunk)
+        finally:
+            if not finished:
+                cancel_event.set()
 
     return Response(generate(), mimetype='text/event-stream')
 

@@ -24,7 +24,8 @@ from .core_db import _get_conn, async_db_query
 logger = logging.getLogger('subscription')
 
 __all__ = [
-    'get_plans', 'get_plan', 'get_active_subscription', 'list_my_subscriptions',
+    'get_plans', 'get_plan', 'get_active_subscription', 'get_active_subscriptions',
+    'get_quota_pool', 'list_my_subscriptions',
     'subscribe', 'cancel_subscription', 'consume_quota', 'refund_quota',
 ]
 
@@ -120,27 +121,75 @@ async def list_my_subscriptions(user_name: str) -> list:
     now = int(time.time())
     rows = await async_db_query(
         "SELECT s.*, p.name AS plan_name, p.features AS plan_features, p.price AS plan_price "
-        "FROM user_subscriptions s JOIN subscription_plans p ON s.plan_id = p.id "
+        "FROM user_subscriptions s LEFT JOIN subscription_plans p ON s.plan_id = p.id "
         "WHERE s.user_name = ? ORDER BY s.expires_at DESC", (user_name,))
     out = []
     for r in rows:
         r = dict(r)
+        r['plan_name'] = r.get('plan_name') or r.get('plan_id')
         r['features'] = _parse_features(r.get('plan_features'))
         r['is_active'] = (r.get('status') == 'active' and int(r.get('expires_at') or 0) > now)
         out.append(r)
     return out
 
 
+async def get_active_subscriptions(user_name: str) -> list:
+    """该用户当前**全部**生效订阅，按到期时间升序（最先到期的在前）。
+
+    数据层本来就允许多个套餐并存，展示与计费都应该基于这个全集，
+    而不是像 get_active_subscription 那样只挑一条。
+    """
+    rows = await async_db_query(
+        "SELECT s.*, p.name AS plan_name, p.features AS plan_features, p.price AS plan_price "
+        "FROM user_subscriptions s LEFT JOIN subscription_plans p ON s.plan_id = p.id "
+        "WHERE s.user_name = ? AND s.status = 'active' AND s.expires_at > ? "
+        "ORDER BY s.expires_at ASC, s.id ASC", (user_name, int(time.time())))
+    out = []
+    for r in rows or []:
+        d = dict(r)
+        d['plan_name'] = d.get('plan_name') or d.get('plan_id')
+        d['features'] = _parse_features(d.get('plan_features'))
+        d['quota_left'] = max(0.0, float(d.get('quota_granted') or 0.0)
+                              - float(d.get('quota_used') or 0.0))
+        out.append(d)
+    return out
+
+
+async def get_quota_pool(user_name: str) -> dict:
+    """总额度池：所有生效订阅的赠送额度合计（计费与对外展示的唯一口径）。
+
+    返回 {count, granted, used, left}。额度是「优先于余额消耗」的优惠层，
+    多套餐并存时各套餐额度相加，避免「页面上只显示一条、实际扣另一条」。
+    """
+    subs = await get_active_subscriptions(user_name)
+    granted = sum(float(s.get('quota_granted') or 0.0) for s in subs)
+    used = sum(float(s.get('quota_used') or 0.0) for s in subs)
+    return {
+        'count': len(subs),
+        'granted': round(granted, 6),
+        'used': round(used, 6),
+        'left': round(max(0.0, granted - used), 6),
+        'subscriptions': subs,
+    }
+
+
 async def get_active_subscription(user_name: str) -> dict | None:
+    """代表性订阅（兼容旧调用方）：取**最近订阅**的一条。
+
+    注意：这不代表「唯一生效订阅」。多个套餐可以并存，展示与计费请使用
+    get_active_subscriptions / get_quota_pool。旧实现按 expires_at DESC
+    取到期最晚的一条，会让刚订阅的新套餐看起来「没生效」。
+    """
     now = int(time.time())
     rows = await async_db_query(
         "SELECT s.*, p.name AS plan_name, p.features AS plan_features, p.price AS plan_price "
-        "FROM user_subscriptions s JOIN subscription_plans p ON s.plan_id = p.id "
+        "FROM user_subscriptions s LEFT JOIN subscription_plans p ON s.plan_id = p.id "
         "WHERE s.user_name = ? AND s.status = 'active' AND s.expires_at > ? "
-        "ORDER BY s.expires_at DESC LIMIT 1", (user_name, now))
+        "ORDER BY s.started_at DESC, s.id DESC LIMIT 1", (user_name, now))
     if not rows:
         return None
     r = dict(rows[0])
+    r['plan_name'] = r.get('plan_name') or r.get('plan_id')
     r['features'] = _parse_features(r.get('plan_features'))
     return r
 
@@ -190,6 +239,7 @@ async def subscribe(user_name: str, plan_id: str) -> tuple:
             "WHERE user_name = ? AND plan_id = ? AND status = 'active' AND expires_at > ?",
             (user_name, plan_id, now))
         existing = cur.fetchone()
+        target_id = int(existing['id']) if existing else None
         if existing:
             # 续期 = 进入新周期：额度重置为套餐额度，上一周期未用完的不结转
             new_expires = int(existing['expires_at']) + period_days * 86400
@@ -230,6 +280,17 @@ async def subscribe(user_name: str, plan_id: str) -> tuple:
                 cur.execute(
                     "INSERT INTO user_subscriptions "
                     f"({_ins_cols}) VALUES ({_vals_inner})", _ins_args)
+            # 定位本次新建的那条（PG 没有 lastrowid，统一用 started_at + plan_id 反查）
+            try:
+                cur.execute(
+                    "SELECT MAX(id) AS mid FROM user_subscriptions "
+                    "WHERE user_name = ? AND plan_id = ? AND started_at = ?",
+                    (user_name, plan_id, now))
+                _r = cur.fetchone()
+                if _r:
+                    target_id = int(_r['mid'])
+            except Exception:
+                pass
         conn.commit()
     except Exception as e:
         try:
@@ -241,28 +302,44 @@ async def subscribe(user_name: str, plan_id: str) -> tuple:
     finally:
         conn.close()
 
-    sub = await get_active_subscription(user_name)
-    return True, '订阅成功' + ('（已续期）' if existing else ''), sub
+    # 多套餐并存：明确告知这是「新增一条」，而不是替换掉原有订阅
+    all_active = await get_active_subscriptions(user_name)
+    if existing:
+        msg = '订阅成功（同套餐已续期）'
+    elif len(all_active) > 1:
+        msg = f'订阅成功（已新增一条，当前共 {len(all_active)} 个生效订阅，额度叠加）'
+    else:
+        msg = '订阅成功'
+    # 返回本次处理（新建/续期）的那条，而不是「最近订阅」——
+    # 续期 A 时若 B 是更近订阅的，仍应返回 A。
+    sub = next((x for x in all_active if int(x['id']) == target_id), None) \
+        if target_id is not None else None
+    if sub is None:
+        sub = await get_active_subscription(user_name)
+    return True, msg, sub
 
 
-def _active_quota_row(conn, user_name: str):
-    """取生效订阅的额度行。无订阅返回 None；缺列时永久降级额度功能并返回 None。"""
+def _active_quota_rows(conn, user_name: str):
+    """取所有生效订阅的额度行，按到期时间升序（先消耗快过期的额度，避免浪费）。
+
+    无订阅返回 []；缺列时永久降级额度功能并返回 []。
+    """
     global _QUOTA_COLUMNS_OK
     if not _QUOTA_COLUMNS_OK:
-        return None
+        return []
     try:
         cur = conn.cursor()
         cur.execute(
             "SELECT id, quota_granted, quota_used FROM user_subscriptions "
             "WHERE user_name = ? AND status = 'active' AND expires_at > ? "
-            "ORDER BY quota_granted - quota_used DESC, expires_at DESC LIMIT 1",
+            "ORDER BY expires_at ASC, id ASC",
             (user_name, int(time.time())))
-        return cur.fetchone()
+        return list(cur.fetchall() or [])
     except Exception as e:
         # 未跑迁移 0011 的老库：列不存在。额度是优惠层，降级不影响主链路。
         _QUOTA_COLUMNS_OK = False
         logger.warning(f"subscription quota columns unavailable, disabling quota: {e}")
-        return None
+        return []
 
 
 def consume_quota(owner: str, amount: float, conn=None) -> float:
@@ -299,28 +376,40 @@ def consume_quota(owner: str, amount: float, conn=None) -> float:
 
 
 def _consume_quota_txn(conn, owner: str, amount: float) -> float:
-    """在已开启的事务内扣减额度（不提交、不关连接）。"""
+    """在已开启的事务内扣减额度（不提交、不关连接）。
+
+    多套餐并存时按到期顺序**逐条**消耗，累计到 amount 为止，返回总额度覆盖额。
+    旧实现只挑「剩余额度最多」的一条，导致其它订阅的赠送额度永远用不上，
+    且与页面展示的那条不是同一条 —— 这里统一成总额度池口径。
+    """
     try:
-        row = _active_quota_row(conn, owner)
-        if not row:
+        rows = _active_quota_rows(conn, owner)
+        if not rows:
             return 0.0
-        granted = float(row['quota_granted'] or 0.0)
-        used = float(row['quota_used'] or 0.0)
-        remain = granted - used
-        if remain <= 1e-9:
-            return 0.0
-        cover = round(min(float(amount), remain), 6)
-        if cover <= 0:
-            return 0.0
+        need = float(amount)
+        covered = 0.0
         cur = conn.cursor()
-        # 条件更新保证并发下不超额：额度被别的并发请求抢先耗尽时本次覆盖 0
-        cur.execute(
-            "UPDATE user_subscriptions SET quota_used = quota_used + ?, updated_at = ? "
-            "WHERE id = ? AND quota_used + ? <= quota_granted + ?",
-            (cover, int(time.time()), row['id'], cover, 1e-9))
-        if (cur.rowcount or 0) <= 0:
-            return 0.0
-        return cover
+        for row in rows:
+            if need <= 1e-9:
+                break
+            granted = float(row['quota_granted'] or 0.0)
+            used = float(row['quota_used'] or 0.0)
+            remain = granted - used
+            if remain <= 1e-9:
+                continue
+            cover = round(min(need, remain), 6)
+            if cover <= 0:
+                continue
+            # 条件更新保证并发下不超额：额度被别的并发请求抢先耗尽时本次覆盖 0
+            cur.execute(
+                "UPDATE user_subscriptions SET quota_used = quota_used + ?, updated_at = ? "
+                "WHERE id = ? AND quota_used + ? <= quota_granted + ?",
+                (cover, int(time.time()), row['id'], cover, 1e-9))
+            if (cur.rowcount or 0) <= 0:
+                continue
+            covered += cover
+            need -= cover
+        return round(covered, 6)
     except Exception as e:
         logger.error(f"consume_quota txn failed for {owner}: {e}")
         return 0.0
@@ -337,25 +426,37 @@ def refund_quota(owner: str, amount: float) -> float:
         c = _get_conn()
         try:
             db.begin_write(c)
-            row = _active_quota_row(c, owner)
-            if not row:
+            # 与扣费相反：先还刚消耗过的（到期较晚的），逐条回退，累计到 amount。
+            # 只回退 quota_used，绝不写回余额 —— 否则赠送额度可被套现成可提现余额。
+            rows = _active_quota_rows(c, owner)
+            if not rows:
                 c.rollback()
                 return 0.0
-            used = float(row['quota_used'] or 0.0)
-            back = round(min(float(amount), used), 6)
-            if back <= 0:
-                c.rollback()
-                return 0.0
+            need = float(amount)
+            backed = 0.0
             cur = c.cursor()
-            cur.execute(
-                "UPDATE user_subscriptions SET quota_used = quota_used - ?, updated_at = ? "
-                "WHERE id = ? AND quota_used - ? >= ?",
-                (back, int(time.time()), row['id'], back, -1e-9))
-            if (cur.rowcount or 0) <= 0:
+            for row in reversed(rows):
+                if need <= 1e-9:
+                    break
+                used = float(row['quota_used'] or 0.0)
+                if used <= 1e-9:
+                    continue
+                back = round(min(need, used), 6)
+                if back <= 0:
+                    continue
+                cur.execute(
+                    "UPDATE user_subscriptions SET quota_used = quota_used - ?, updated_at = ? "
+                    "WHERE id = ? AND quota_used - ? >= ?",
+                    (back, int(time.time()), row['id'], back, -1e-9))
+                if (cur.rowcount or 0) <= 0:
+                    continue
+                backed += back
+                need -= back
+            if backed <= 0:
                 c.rollback()
                 return 0.0
             c.commit()
-            return back
+            return round(backed, 6)
         except Exception as e:
             try:
                 c.rollback()
@@ -370,14 +471,29 @@ def refund_quota(owner: str, amount: float) -> float:
         return 0.0
 
 
-async def cancel_subscription(user_name: str, sub_id: int | None = None) -> tuple:
-    """取消订阅：仅终止未来权益（不退款），已付周期内的权益保留到 expires_at。"""
+async def cancel_subscription(user_name: str, sub_id: int | None = None,
+                              all_subscriptions: bool = False) -> tuple:
+    """取消订阅：仅终止未来权益（不退款），已付周期内的权益保留到 expires_at。
+
+    - 传 sub_id：只取消这一条（前端「我的订阅」逐条取消走这里）。
+    - 不传 sub_id：默认**只取消最近一条**，避免误把用户其它并存套餐一起清掉；
+      确实要全部取消时必须显式 all_subscriptions=True。
+    """
+    now = int(time.time())
     if sub_id:
         await async_db_query(
             "UPDATE user_subscriptions SET status = 'cancelled', auto_renew = 0, updated_at = ? "
-            "WHERE id = ? AND user_name = ?", (int(time.time()), sub_id, user_name))
-    else:
+            "WHERE id = ? AND user_name = ?", (now, sub_id, user_name))
+    elif all_subscriptions:
         await async_db_query(
             "UPDATE user_subscriptions SET status = 'cancelled', auto_renew = 0, updated_at = ? "
-            "WHERE user_name = ? AND status = 'active'", (int(time.time()), user_name))
+            "WHERE user_name = ? AND status = 'active'", (now, user_name))
+    else:
+        # 精确定位代表性订阅（最近一条 active），只取消它
+        await async_db_query(
+            "UPDATE user_subscriptions SET status = 'cancelled', auto_renew = 0, updated_at = ? "
+            "WHERE id = (SELECT id FROM user_subscriptions "
+            "            WHERE user_name = ? AND status = 'active' "
+            "            ORDER BY started_at DESC, id DESC LIMIT 1) AND user_name = ?",
+            (now, user_name, user_name))
     return True, '已取消订阅（当前周期权益保留至到期）', None

@@ -12,12 +12,17 @@ web_search，都能得到带实时信息的回答，且对调用方保持 OpenAI
 """
 from .base import Tool, ToolResult
 from .websearch import WebSearchTool
-from .grounding import ground_server_tools, SERVER_TOOL_TYPES
+from .webfetch import WebFetchTool
+from .grounding import (ground_server_tools, SERVER_TOOL_TYPES,
+                        SEARCH_TOOL_TYPES, FETCH_TOOL_TYPES)
 
 __all__ = [
     "Tool",
     "ToolResult",
     "WebSearchTool",
+    "WebFetchTool",
     "ground_server_tools",
     "SERVER_TOOL_TYPES",
+    "SEARCH_TOOL_TYPES",
+    "FETCH_TOOL_TYPES",
 ]

@@ -176,7 +176,7 @@ async def record_honeypot_activity(bait_username: str, action: str,
 
 def _dummy_device():
     from .security import DeviceInfo
-    return DeviceInfo("unknown", "Unknown", "", "", "", "", False, [], "")
+    return DeviceInfo("unknown", "Unknown", "", "", "", False, [], "")
 
 
 # ===========================================================================

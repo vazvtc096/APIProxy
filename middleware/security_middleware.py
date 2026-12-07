@@ -28,6 +28,7 @@ from .. import honeypot as _honeypot
 from .. import ja3_threat as _ja3threat
 from .. import bot_score as _botscore
 from .. import configs as _seq_configs
+from ..ui_kit import UI_CSS, UI_DARK_CSS, UI_JS
 
 
 # 事件委托脚本：替代内联 onclick/oninput 等内联事件处理器（CSP 移除 'unsafe-inline' 后，
@@ -401,7 +402,26 @@ _THEME_DARK_CSS = """
   html[data-theme="dark"] .tier-pill.offpeak { background: #10321f !important; color: #6ee7a0 !important; }
   html[data-theme="dark"] .tier-pill.std { background: #232d42 !important; color: #9aa7bd !important; }
 
-"""
+  /* ===== 暗色补丁（第三轮）：各页自定义的大块浅色容器 =====
+     这些页面用了自有 class（.box/.form-card/.post-detail 等），不叫 .card/.modal，
+     因此没进上面的通用容器列表，暗色下仍是白底。统一在此补齐。 */
+  html[data-theme="dark"] .box,
+  html[data-theme="dark"] .form-card,
+  html[data-theme="dark"] .post-detail,
+  html[data-theme="dark"] .mysubs { background: #101624 !important; border-color: #232d42 !important; color: #e6ebf4 !important; }
+  /* 管理后台弹窗里的错误条（浅红 → 暗红） */
+  html[data-theme="dark"] .err { background: #33141a !important; color: #ff9aa8 !important; border-color: #59212a !important; }
+  /* 聊天：头部栏与系统提示条 */
+  html[data-theme="dark"] .chat-header,
+  html[data-theme="dark"] .message-header { background: #151d2e !important; border-color: #232d42 !important; color: #e6ebf4 !important; }
+  html[data-theme="dark"] .system-message { background: #1b2434 !important; color: #9aa7bd !important; }
+  /* 订阅用量条底槽 */
+  html[data-theme="dark"] .qbar { background: #232d42 !important; }
+  /* 上游列表行（仪表盘） */
+  html[data-theme="dark"] .up-row { background: #151d2e !important; border-color: #232d42 !important; }
+  html[data-theme="dark"] .up-row .up-key { color: #cdd5e4 !important; }
+
+""" + UI_DARK_CSS
 
 # bootstrap：head 内同步执行 —— 亮暗唯一控制器。
 # 挂载方式优先 constructable stylesheet（document.adoptedStyleSheets，纯 CSSOM、
@@ -824,6 +844,26 @@ async def _ids_ban_ip(client_ip: str, reason: str) -> None:
         logging.error(f"IDS/IPS auto-ban failed: {e}")
 
 
+def _geo_blocked_page(country: str, reason: str) -> str:
+    """地域限制的浏览器提示页（纯静态，无脚本，兼容严格 CSP）。"""
+    shown = (country or 'unknown').upper()
+    return (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>Not available in your region</title><style>'
+        'html,body{height:100%;margin:0}body{display:flex;align-items:center;'
+        'justify-content:center;background:#fafafa;color:#1a1a1a;'
+        "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}"
+        '.box{max-width:520px;padding:32px;text-align:center}'
+        'h1{font-size:20px;margin:0 0 12px}p{font-size:14px;color:#666;line-height:1.6;margin:0}'
+        '.code{margin-top:18px;font-size:12px;color:#9ca3af}'
+        '</style></head><body><div class="box">'
+        '<h1>This service is not available in your region</h1>'
+        '<p>Access from your country/region is restricted by the service operator.</p>'
+        f'<div class="code">region: {shown} &middot; reason: {reason}</div>'
+        '</div></body></html>')
+
+
 def register_middleware(app):
     """在 Quart app 上注册所有中间件。"""
     # IP 审计模式路由（/ip-audit 等待页、SSE 状态、grant 换取）
@@ -850,6 +890,46 @@ def register_middleware(app):
                 }), 503
         except Exception as e:
             logging.error(f"kill switch check failed: {e}")
+
+    @app.before_request
+    async def _geo_restriction_gate():
+        """地域限制（国家 / 省州 / 城市，黑名单或白名单）。
+
+        位置取自 Cloudflare 头（`CF-IPCountry` / `CF-Region-Code` / `CF-IPCity`，
+        仅 CF 链路采信）或本地 MaxMind 库；未配置时（默认）完全放行。
+        豁免：静态资源、健康检查、内部端点、控制台应急、回环/私网来源。
+        运行时读 configs.GEO_RESTRICTION，后台保存即时生效。
+        """
+        try:
+            from .. import geo_restriction as _geo
+            if not _geo.is_enabled():
+                return
+            client_ip = _get_client_ip()
+            path = request.path or ''
+            verdict = _geo.check(client_ip, path)
+            # 本地（CF 头 / MaxMind）拿不到国家且开了在线查询 → 兜底查一次（带缓存）
+            if verdict.get('reason') == 'unknown' and _geo.online_enabled():
+                loc = await _geo.resolve_location_for_check(client_ip)
+                verdict = _geo.check(client_ip, path, location=loc)
+            if verdict.get('allowed'):
+                return
+            country = verdict.get('country') or 'unknown'
+            reason = verdict.get('reason') or 'geo_blocked'
+            rule = verdict.get('rule') or ''
+            logging.warning(
+                f"地域限制拒绝：country={country} region={verdict.get('region') or '-'} "
+                f"city={verdict.get('city') or '-'} rule={rule or '-'} reason={reason} "
+                f"path={request.path} client_ip={_get_client_ip()}")
+            accept = (request.headers.get('Accept') or '')
+            is_api = request.path.startswith(('/api/', '/v1/'))
+            if is_api or 'application/json' in accept:
+                return jsonify({'error': 'This service is not available in your region.',
+                                'code': 'geo_blocked',
+                                'country': country,
+                                'rule': rule}), 403
+            return _geo_blocked_page(country, reason), 403
+        except Exception as e:
+            logging.error(f"geo restriction check failed: {e}")
 
     @app.before_request
     async def _generate_csp_nonce():
@@ -1263,16 +1343,25 @@ def register_middleware(app):
                 '<style>', '<style nonce="' + nonce + '">'
             )
             # 只在真正的 <head> 标签后插入一次；避免命中 JS 字符串/注释里的 <head>
-            # 注：暗色 CSS 不再由服务端注入静态 <style> —— 已内嵌进 bootstrap 脚本，
-            # 由 JS 通过 adoptedStyleSheets 挂载/摘除（亮暗完全客户端调节）。
+            # 注：暗色 CSS 不注入静态 <style> —— 已内嵌进 bootstrap 脚本，由 JS 通过
+            # adoptedStyleSheets 挂载/摘除。UI Kit 的亮/暗共用样式是另一回事，它必须
+            # 出现在所有模板 <style> 之后才能收口圆角/阴影等视觉属性，故插到 </head> 前。
             head_match = re.search(r'<head\b[^>]*>', html, flags=re.IGNORECASE)
             if head_match:
                 html = html[:head_match.end()] + '\n  ' + meta + '\n  ' + head_extra + html[head_match.end():]
+            ui_style = ('\n<style nonce="' + nonce + '">' + UI_CSS + '</style>\n')
+            head_end = html.lower().rfind('</head>')
+            if head_end != -1:
+                html = html[:head_end] + ui_style + html[head_end:]
+            else:
+                hm2 = re.search(r'<head\b[^>]*>', html, flags=re.IGNORECASE)
+                if hm2:
+                    html = html[:hm2.end()] + ui_style + html[hm2.end():]
             # 只在最后一个 </body> 前注入脚本，避免命中模板/JS 注释里的字面量
             body_pos = html.lower().rfind('</body>')
             if body_pos != -1:
                 injected = (_CSRF_PATCH_JS + _EVENT_DELEGATION_JS + _THEME_UI_JS
-                            + _THEME_CHARTS_JS).replace(
+                            + _THEME_CHARTS_JS + UI_JS).replace(
                     '<script>', '<script nonce="' + nonce + '">'
                 )
                 html = html[:body_pos] + '\n' + injected + html[body_pos:]
@@ -1390,7 +1479,7 @@ def register_middleware(app):
                     if tb.get('shared_ja3') or tb.get('shared_ip'):
                         try:
                             from ..security import record_security_event, DeviceInfo
-                            dev = DeviceInfo("unknown", "Unknown", "", "", "", "",
+                            dev = DeviceInfo("unknown", "Unknown", "", "", "",
                                              False, [], _get_user_agent() or "")
                             await record_security_event(
                                 async_db_query, '', session.get('user') or '',

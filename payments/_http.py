@@ -34,13 +34,22 @@ def _sync_request(method, url, data=None, headers=None, timeout=15.0):
 def _maybe_json(raw: bytes):
     if raw is None:
         return ""
-    try:
-        return json.loads(raw.decode("utf-8"))
-    except Exception:
+    if not raw:
+        return ""
+    # 支付宝网关回包常用 GBK（即使请求 charset=utf-8），utf-8 失败时退 GBK
+    text = None
+    for enc in ("utf-8", "gbk"):
         try:
-            return raw.decode("utf-8")
+            text = raw.decode(enc)
+            break
         except Exception:
-            return ""
+            continue
+    if text is None:
+        text = raw.decode("utf-8", "replace")
+    try:
+        return json.loads(text)
+    except Exception:
+        return text
 
 
 async def request(method, url, data=None, headers=None, timeout=15.0):

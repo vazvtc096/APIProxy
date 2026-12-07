@@ -45,6 +45,9 @@ BODY_EXEMPT_PREFIXES = (
     '/v1/responses', '/v1/messages', '/v1/models', '/api/models', '/api/posts',
     '/api/transfer', '/api/friend', '/api/social', '/api/recharge', '/api/admin/',
     '/api/debug-console', '/v1/completions', '/v1/embeddings', '/v1/rerank',
+    # 对话页：用户消息常含代码块（SVG 含 <script>/onload 属正常内容），
+    # 正文不做 XSS 扫描（渲染侧已用 DOMPurify 净化）；与 /api/chat 同等对待。
+    '/api/playground',
 )
 
 

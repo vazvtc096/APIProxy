@@ -62,10 +62,17 @@ class AlipayProvider(PaymentProvider):
         return load_pem_public_key(pem.encode("utf-8"))
 
     @staticmethod
-    def _payload(params: dict) -> str:
+    def _payload(params: dict, drop_sign_type: bool = False) -> str:
+        """拼待签名/验签字符串：按 key ASCII 升序、空值剔除、未转义原值。
+
+        实测沙箱网关（2026-11）：请求验签串 = 除 sign 外全部参数，
+        sign_type **参与**签名——剔除会被网关判 isv.invalid-signature。
+        drop_sign_type=True 仅保留给异步通知的旧版验签口径（rsaCheckV1）。
+        """
+        drop = ("sign", "sign_type") if drop_sign_type else ("sign",)
         items = sorted(
             (k, str(v)) for k, v in params.items()
-            if k not in ("sign", "sign_type") and v not in (None, "")
+            if k not in drop and v not in (None, "")
         )
         return "&".join(f"{k}={v}" for k, v in items)
 
@@ -115,15 +122,18 @@ class AlipayProvider(PaymentProvider):
             return False
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import padding
-        raw_str = self._payload(data)
+        raw_str = self._payload(data)                          # 新版口径：仅剔除 sign
+        raw_v1 = self._payload(data, drop_sign_type=True)      # 旧版口径：另剔除 sign_type
         is_rsa2 = str(data.get("sign_type") or "RSA2").upper() == "RSA2"
         digest = hashes.SHA256() if is_rsa2 else hashes.SHA1()
-        try:
-            pub.verify(base64.b64decode(sign), raw_str.encode("utf-8"),
-                       padding.PKCS1v15(), digest)
-            return True
-        except Exception:
-            return False
+        sig = base64.b64decode(sign)
+        for candidate in (raw_str, raw_v1):
+            try:
+                pub.verify(sig, candidate.encode("utf-8"), padding.PKCS1v15(), digest)
+                return True
+            except Exception:
+                continue
+        return False
 
     async def parse_callback(self, data, headers=None, raw=None):
         d = data if isinstance(data, dict) else {}

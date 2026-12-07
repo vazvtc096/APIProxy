@@ -103,6 +103,12 @@ Content-Type: application/json
 - 出错时：`data: {"error": "..."}\n\n`
 - 上游长时间无输出时，服务端会发送 SSE 注释心跳 `: ping` 以防中间代理（如 nginx 60s 读超时）断开连接
 
+**中断生成**
+
+流式请求的中断不需要专用端点，与官方 SDK 一致：**直接关闭连接**即可（`stream.close()`、取消 asyncio 任务、`curl` 的 Ctrl+C、浏览器的 `AbortController`）。服务端检测到断开后会立刻关闭上游请求，不再把剩余内容读完，因此不会继续产生输出 token；已产生的部分按实际用量计费并记入用量日志。
+
+同样语义适用于 `/v1/responses`、`/v1/messages`（Anthropic 兼容）与 `/v1beta/models/*:streamGenerateContent`（Gemini 兼容）。
+
 **错误码**
 
 | 状态码 | 含义 |

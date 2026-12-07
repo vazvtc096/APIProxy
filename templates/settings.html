@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>设置 - Cloud LLM API 代理</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    <link rel="stylesheet" href="/static/fonts/fonts.css">
+    <link rel="stylesheet" href="/static/vendor/bootstrap-icons/bootstrap-icons.css">
     <style nonce="{{ csp_nonce }}">
         * {
             margin: 0;
@@ -41,17 +41,18 @@
         .logo {
             width: 36px;
             height: 36px;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: transparent;
             border-radius: 10px;
             display: flex;
             align-items: center;
             justify-content: center;
             cursor: pointer;
+            overflow: hidden;
         }
-        .logo svg {
-            width: 20px;
-            height: 20px;
-            color: white;
+        .logo img {
+            width: 100%;
+            height: 100%;
+            display: block;
         }
         .logo-text {
             font-size: 18px;
@@ -443,9 +444,7 @@
     <nav class="navbar">
         <div class="navbar-left">
             <div class="logo" data-nav="/dashboard">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
+                <img src="/static/logo.svg" alt="APIProxy" width="36" height="36">
             </div>
             <span class="logo-text" data-nav="/dashboard">Cloud LLM API 代理</span>
         </div>
@@ -611,6 +610,23 @@
                 <div id="passkeyUnsupported" style="display:none;font-size:13px;color:#999;margin-top:10px;">
                     当前浏览器或环境不支持通行密钥（需 HTTPS 或 localhost，且不能被 iframe 嵌入）。
                 </div>
+            </div>
+
+            <!-- 登录设备 / 活跃会话 -->
+            <div class="card">
+                <div class="card-header">
+                    <div class="card-icon">
+                        <i class="bi bi-laptop"></i>
+                    </div>
+                    <h2 class="card-title">登录设备</h2>
+                </div>
+                <p style="font-size:14px;color:#666;margin-bottom:16px;">
+                    这里是当前账号的活跃登录会话。发现陌生设备请立即移除，必要时顺手改密码。
+                </p>
+                <div id="sessionSummary" style="font-size:13px;color:#666;margin-bottom:12px;">加载中…</div>
+                <div id="sessionList" class="info-table" style="margin-bottom:12px;"></div>
+                <div id="sessionAlert" class="alert"></div>
+                <button class="btn-primary" id="btnReloadSessions">刷新列表</button>
             </div>
 
             <!-- 危险区域 -->
@@ -993,6 +1009,75 @@
         pkEl('passkeyAddBtn').onclick = addPasskey;
         loadSecurityState();
 
+        // 登录设备：列出活跃会话并允许踢掉其它设备
+        // user_agent / ip_address 属用户可控输入，一律用 textContent 渲染，不拼 innerHTML
+        async function loadSessions() {
+            const box = document.getElementById('sessionList');
+            const summary = document.getElementById('sessionSummary');
+            if (!box || !summary) return;
+            box.textContent = '';
+            try {
+                const res = await fetch('/api/user/sessions');
+                if (!res.ok) throw new Error('加载失败');
+                const data = await res.json();
+                const list = data.sessions || [];
+                summary.textContent = '活跃会话：' + list.length + ' / 上限 ' + (data.max_sessions || '-');
+                if (!list.length) {
+                    const empty = document.createElement('div');
+                    empty.className = 'info-row';
+                    empty.textContent = '暂无活跃会话';
+                    box.appendChild(empty);
+                    return;
+                }
+                list.forEach(s => {
+                    const row = document.createElement('div');
+                    row.className = 'info-row';
+
+                    const label = document.createElement('div');
+                    label.className = 'info-label';
+                    label.textContent = (s.is_current ? '当前设备 · ' : '')
+                        + (s.user_agent || '未知设备');
+
+                    const value = document.createElement('div');
+                    value.className = 'info-value';
+                    value.textContent = (s.ip_address || '-')
+                        + ' · 最后活跃 ' + fmtTime(s.last_active_at);
+
+                    row.appendChild(label);
+                    row.appendChild(value);
+                    if (!s.is_current) {
+                        const act = document.createElement('div');
+                        const btn = document.createElement('button');
+                        btn.className = 'btn-danger';
+                        btn.textContent = '移除';
+                        btn.addEventListener('click', () => removeSession(s.session_id));
+                        act.appendChild(btn);
+                        row.appendChild(act);
+                    }
+                    box.appendChild(row);
+                });
+            } catch (e) {
+                summary.textContent = '加载失败：' + e.message;
+            }
+        }
+
+        async function removeSession(id) {
+            if (!confirm('移除后该设备会立即退出登录，确定继续？')) return;
+            try {
+                const res = await fetch('/api/user/sessions/' + encodeURIComponent(id),
+                                        { method: 'DELETE' });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || '移除失败');
+                showAlert('sessionAlert', '已移除该设备', 'success');
+                loadSessions();
+            } catch (e) {
+                showAlert('sessionAlert', e.message, 'error');
+            }
+        }
+
+        document.getElementById('btnReloadSessions')
+            .addEventListener('click', loadSessions);
+
         // 注销账户确认
         function showDeleteConfirm() {
             const password = prompt('请输入你的密码以确认注销账户：');
@@ -1029,6 +1114,7 @@
 
         // 页面加载
         loadUserInfo();
+        loadSessions();
         // 从侧边栏引导横幅跳转而来（?pw=1）：滚动到改密表单并聚焦
         if (new URLSearchParams(location.search).get('pw') === '1') {
             const pwCard = document.getElementById('changePasswordForm');

@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>钩子管理 - 管理员后台</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    <link rel="stylesheet" href="/static/fonts/fonts.css">
+    <link rel="stylesheet" href="/static/vendor/bootstrap-icons/bootstrap-icons.css">
     <style nonce="{{ csp_nonce }}">
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #fafafa; color: #1a1a1a; min-height: 100vh; }
@@ -252,6 +252,22 @@
             t.textContent = msg; t.className = 'toast show ' + (type || '');
             setTimeout(() => t.className = 'toast', 2600);
         }
+        // 网络异常/非 JSON 响应统一收口：toast 提示后返回伪响应，让调用方走已有的失败分支
+        async function safeFetch(url, opts) {
+            let res;
+            try {
+                res = await window.fetch(url, opts);
+            } catch (e) {
+                toast('网络错误，请检查连接后重试', 'error');
+                return { ok: false, status: 0, json: async () => ({ error: '网络错误' }) };
+            }
+            const origJson = res.json.bind(res);
+            res.json = async () => {
+                try { return await origJson(); }
+                catch (e) { return { error: '响应格式错误（HTTP ' + res.status + '）' }; }
+            };
+            return res;
+        }
         function escapeHtml(s) {
             return (s == null ? '' : String(s)).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         }
@@ -274,17 +290,19 @@
         });
 
         async function loadMeta() {
-            const res = await fetch('/api/admin/hooks/meta');
+            const res = await safeFetch('/api/admin/hooks/meta');
             META = await res.json();
+            if (META.error) { toast('元数据加载失败：' + META.error, 'error'); return; }
             const dl = document.getElementById('eventList');
             dl.innerHTML = (META.events || []).map(e => `<option value="${e.name}">${escapeHtml(e.desc)}</option>`).join('');
         }
 
         async function loadHooks() {
-            const res = await fetch('/api/admin/hooks');
+            const res = await safeFetch('/api/admin/hooks');
             const data = await res.json();
             const tb = document.getElementById('hookTable');
             const list = data.hooks || [];
+            if (data.error) { tb.innerHTML = '<tr><td colspan="6" class="empty">加载失败：' + escapeHtml(data.error) + '</td></tr>'; return; }
             if (!list.length) { tb.innerHTML = '<tr><td colspan="6" class="empty">暂无钩子，去「新建 / 编辑」创建一个。</td></tr>'; return; }
             tb.innerHTML = list.map(h => `
                 <tr>
@@ -310,9 +328,9 @@
         }
 
         async function editHook(id) {
-            const res = await fetch('/api/admin/hooks/' + id);
+            const res = await safeFetch('/api/admin/hooks/' + id);
             const h = await res.json();
-            if (!h || h.error) { toast('加载失败', 'error'); return; }
+            if (!h || h.error) { toast('加载失败：' + ((h && h.error) || '未知错误'), 'error'); return; }
             editingId = id;
             document.getElementById('editTitle').textContent = '编辑：' + h.name;
             document.getElementById('hName').value = h.name || '';
@@ -339,9 +357,9 @@
             if (!payload.events) { toast('请填写至少一个事件', 'error'); return; }
             let res, data;
             if (editingId) {
-                res = await fetch('/api/admin/hooks/' + editingId, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+                res = await safeFetch('/api/admin/hooks/' + editingId, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
             } else {
-                res = await fetch('/api/admin/hooks', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+                res = await safeFetch('/api/admin/hooks', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
             }
             data = await res.json();
             if (res.ok) { toast(editingId ? '已更新' : '已创建', 'ok'); resetEdit(); loadHooks(); }
@@ -349,14 +367,14 @@
         }
 
         async function toggleHook(id, enabled) {
-            const res = await fetch('/api/admin/hooks/' + id, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ is_enabled: !enabled }) });
+            const res = await safeFetch('/api/admin/hooks/' + id, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ is_enabled: !enabled }) });
             if (res.ok) { toast('状态已切换', 'ok'); loadHooks(); }
             else toast('操作失败', 'error');
         }
 
         async function deleteHook(id) {
             if (!confirm('确定删除该钩子？')) return;
-            const res = await fetch('/api/admin/hooks/' + id, { method: 'DELETE' });
+            const res = await safeFetch('/api/admin/hooks/' + id, { method: 'DELETE' });
             if (res.ok) { toast('已删除', 'ok'); loadHooks(); }
             else toast('操作失败', 'error');
         }
@@ -373,16 +391,17 @@
             const pre = document.getElementById('testResult');
             pre.style.display = 'block';
             pre.textContent = '测试中…';
-            const res = await fetch('/api/admin/hooks/test', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+            const res = await safeFetch('/api/admin/hooks/test', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
             const data = await res.json();
             pre.textContent = JSON.stringify(data, null, 2);
         }
 
         async function loadLogs() {
-            const res = await fetch('/api/admin/hooks/logs');
+            const res = await safeFetch('/api/admin/hooks/logs');
             const data = await res.json();
             const tb = document.getElementById('logTable');
             const list = data.logs || [];
+            if (data.error) { tb.innerHTML = '<tr><td colspan="5" class="empty">加载失败：' + escapeHtml(data.error) + '</td></tr>'; return; }
             if (!list.length) { tb.innerHTML = '<tr><td colspan="5" class="empty">暂无执行日志</td></tr>'; return; }
             tb.innerHTML = list.map(l => `
                 <tr>

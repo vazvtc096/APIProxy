@@ -1322,7 +1322,8 @@ async def send_transfer():
     to_uid = data.get('to_uid', '').strip()
     amount = data.get('amount', 0.0)
     password = data.get('password', '')
-    remark = data.get('remark', '').strip()
+    # 前端祝福语/备注字段历史上不统一（转账用 remark、红包用 message），两者都认
+    remark = (data.get('remark') or data.get('message') or '').strip()
     
     if not to_uid:
         return jsonify({'error': 'Recipient UID required'}), 400
@@ -1471,7 +1472,8 @@ async def send_redpacket():
     to_uid = data.get('to_uid', '').strip()
     amount = data.get('amount', 0.0)
     password = data.get('password', '')
-    remark = data.get('remark', '').strip()
+    # 前端祝福语/备注字段历史上不统一（转账用 remark、红包用 message），两者都认
+    remark = (data.get('remark') or data.get('message') or '').strip()
     
     if not to_uid:
         return jsonify({'error': 'Recipient UID required'}), 400

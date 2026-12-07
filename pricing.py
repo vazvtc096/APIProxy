@@ -30,6 +30,18 @@ from . import configs
 # 兜底（与历史 UNEXCEPT_MODEL 一致）
 _FALLBACK = {"input": 2.0, "output": 4.0}
 
+# 全站字符→token 估算口径：1 token ≈ 3 字符（与 billing-calibration 报表一致）
+CHARS_PER_TOKEN = 3.0
+
+
+def chars_to_tokens(chars: int) -> int:
+    """字符数估算为 token 数（1 token ≈ 3 字符），向上取整避免短输入被低估到 0 档。"""
+    try:
+        n = max(0, int(chars or 0))
+    except (TypeError, ValueError):
+        return 0
+    return int(n / CHARS_PER_TOKEN + 0.999999)
+
 
 def _parse_hms(s) -> int:
     """'HH:MM:SS' 或 'HH:MM' -> 当日秒数；解析失败返回 -1。"""
@@ -308,3 +320,71 @@ def resolve_price_tier(model: str, upstream_name: str = None, now=None):
 def current_tier_label(tier):
     """把 tier 转换为中文标签。"""
     return {"peak": "峰价", "offpeak": "谷价", None: "标准价"}.get(tier, "标准价")
+
+
+# ---------- 按输入长度分档计价 ----------
+# 配置：pricing.models.<model>.length_tiers = [
+#   {max_input: 4000,  input_multiplier: 1.0},     # 输入 ≤ 4000 字符/token
+#   {max_input: 32000, input_multiplier: 1.5},     # 4000 < 输入 ≤ 32000
+#   {max_input: null,  input_multiplier: 2.0},     # 以上全部
+# ]
+# 语义：按 input_len 落入第一档（升序匹配），把输入单价乘以该档 multiplier；
+#       输出单价不受影响。未配置 length_tiers 时行为与 resolve_price 完全一致。
+# 长度口径统一为「输入 Token 数」：
+#   - 字符预扣路径：用 len(content) / 3 估算（全站约定 1 token ≈ 3 字符，
+#     与 billing-calibration 报表同口径）；
+#   - 真实 token 对账路径：用 real_in（上游实测输入 token）。
+# 两条路径都按 token 数分档，不再直接用字符数。
+
+
+def _resolve_length_multiplier(entry: dict, input_len: int) -> float:
+    """从模型条目解析输入长度分档倍率；未命中/未配置返回 1.0。"""
+    tiers = entry.get("length_tiers") if isinstance(entry, dict) else None
+    if not isinstance(tiers, list) or not tiers:
+        return 1.0
+    try:
+        n = int(input_len or 0)
+    except (TypeError, ValueError):
+        n = 0
+    for tier in tiers:
+        if not isinstance(tier, dict):
+            continue
+        cap = tier.get("max_input")
+        if cap is None:  # 末档：兜底"以上全部"
+            return _num(tier.get("input_multiplier"), 1.0)
+        try:
+            cap_n = int(cap)
+        except (TypeError, ValueError):
+            continue
+        if n <= cap_n:
+            return _num(tier.get("input_multiplier"), 1.0)
+    return 1.0
+
+
+def resolve_price_by_length(model: str, upstream_name: str = None,
+                            input_len: int = 0, now=None):
+    """返回 (input_per_million, output_per_million)，输入价按「输入 Token 数」分档调整。
+
+    - input_len: 输入 token 数（字符预扣路径传 len(content)//3 估算，
+      真实 token 对账路径传上游实测 real_in）；
+    - 先按 resolve_price 的优先级解析出基础价（含时段/上游专属/DB/default）；
+    - 再查模型条目的 length_tiers，对输入价乘对应倍率；
+    - 仅在 config.yaml 的 models 段（含 <model>@<upstream>）里找分档，
+      DB 定价（model_prices）无分档概念，保持基础价。
+    """
+    base_in, base_out = resolve_price(model, upstream_name, now=now)
+    pricing = configs.PRICING or {}
+    models = pricing.get("models") or {}
+    entry = None
+    if upstream_name:
+        e = models.get(f"{model}@{upstream_name}")
+        if isinstance(e, dict):
+            entry = e
+    if entry is None:
+        e = models.get(model)
+        if isinstance(e, dict):
+            entry = e
+    mult = _resolve_length_multiplier(entry, input_len)
+    if mult == 1.0:
+        return base_in, base_out
+    return round(base_in * mult, 6), base_out

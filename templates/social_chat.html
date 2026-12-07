@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>聊天 - 社区</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    <link rel="stylesheet" href="/static/fonts/fonts.css">
+    <link rel="stylesheet" href="/static/vendor/bootstrap-icons/bootstrap-icons.css">
     <style nonce="{{ csp_nonce }}">
         * { margin: 0; padding: 0; box-sizing: border-box; }
         html, body {
@@ -162,7 +162,8 @@
             flex-shrink: 0;
         }
         .message.sent .message-avatar {
-            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+            /* 自己发的消息：用主色系深一档的紫渐变，与对方默认紫渐变区分，保持品牌色统一 */
+            background: linear-gradient(135deg, #5b6ee1 0%, #6d3fa0 100%);
         }
         .message-bubble {
             padding: 10px 14px;
@@ -448,6 +449,10 @@
                 <label class="form-label">备注（可选）</label>
                 <input type="text" class="form-input" id="transferRemark" placeholder="转账备注">
             </div>
+            <div class="form-group">
+                <label class="form-label">登录密码</label>
+                <input type="password" class="form-input" id="transferPassword" placeholder="请输入登录密码确认" autocomplete="current-password">
+            </div>
             <div class="modal-actions">
                 <button class="btn btn-secondary" data-action="hideTransferModal">取消</button>
                 <button class="btn btn-primary" data-action="sendTransfer">确认转账</button>
@@ -466,6 +471,10 @@
             <div class="form-group">
                 <label class="form-label">祝福语（可选）</label>
                 <input type="text" class="form-input" id="redpacketMessage" placeholder="恭喜发财，大吉大利">
+            </div>
+            <div class="form-group">
+                <label class="form-label">登录密码</label>
+                <input type="password" class="form-input" id="redpacketPassword" placeholder="请输入登录密码确认" autocomplete="current-password">
             </div>
             <div class="modal-actions">
                 <button class="btn btn-secondary" data-action="hideRedpacketModal">取消</button>
@@ -882,9 +891,14 @@
             
             const amount = parseFloat(document.getElementById('transferAmount').value);
             const remark = document.getElementById('transferRemark').value;
+            const password = document.getElementById('transferPassword').value;
             
             if (!amount || amount <= 0) {
                 showToast('请输入有效金额', 'error');
+                return;
+            }
+            if (!password) {
+                showToast('请输入登录密码确认', 'error');
                 return;
             }
 
@@ -895,7 +909,8 @@
                     body: JSON.stringify({
                         to_uid: currentFriend.uid,
                         amount: amount,
-                        remark: remark
+                        remark: remark,
+                        password: password
                     })
                 });
                 const data = await res.json();
@@ -936,9 +951,14 @@
             
             const amount = parseFloat(document.getElementById('redpacketAmount').value);
             const message = document.getElementById('redpacketMessage').value;
+            const password = document.getElementById('redpacketPassword').value;
             
             if (!amount || amount <= 0) {
                 showToast('请输入有效金额', 'error');
+                return;
+            }
+            if (!password) {
+                showToast('请输入登录密码确认', 'error');
                 return;
             }
 
@@ -949,7 +969,8 @@
                     body: JSON.stringify({
                         to_uid: currentFriend.uid,
                         amount: amount,
-                        message: message
+                        message: message,
+                        password: password
                     })
                 });
                 const data = await res.json();

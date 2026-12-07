@@ -1,6 +1,7 @@
 """WebSearch 工具实现。
 
-后端（环境变量 WEBSEARCH_BACKEND 选择，默认 duckduckgo）：
+后端（configs.WEBSEARCH_BACKEND，可在系统设置页热改；兼容环境变量
+WEBSEARCH_BACKEND / APIPROXY_WEBSEARCH_BACKEND，默认 duckduckgo）：
 - duckduckgo：抓取 html.duckduckgo.com 的 HTML 结果页，无需任何密钥，开箱即用。
 - serpapi：    SerpAPI（https://serpapi.com），需 WEBSEARCH_API_KEY。
 - brave：      Brave Search API（https://brave.com/search/api/），需 WEBSEARCH_API_KEY。
@@ -147,7 +148,14 @@ class WebSearchTool(Tool):
     }
 
     async def run(self, query: str, num_results: int = 5) -> ToolResult:
-        backend = (os.environ.get("WEBSEARCH_BACKEND") or "duckduckgo").lower()
+        # 优先读 configs（WebUI 保存后原地更新，热生效）；老部署仍可用裸环境变量
+        try:
+            from .. import configs as _configs
+            backend = str(getattr(_configs, "WEBSEARCH_BACKEND", "") or "").lower()
+        except Exception:  # noqa: BLE001 - 独立运行时不依赖包上下文
+            backend = ""
+        if not backend:
+            backend = (os.environ.get("WEBSEARCH_BACKEND") or "duckduckgo").lower()
         search = _BACKENDS.get(backend, _search_ddg)
         num = max(1, min(int(num_results or 5), 10))
         results = await search(query, num)

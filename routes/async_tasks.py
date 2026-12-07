@@ -26,7 +26,7 @@ import json
 import logging
 import uuid
 
-from quart import Blueprint, request, jsonify
+from quart import Blueprint, request, jsonify, session, redirect, render_template
 
 from ..core import async_db_query, _check_rate_limit, _get_conn
 from ..core_tasks import task_manager
@@ -334,6 +334,75 @@ async def get_async_task_artifact(task_id):
         return jsonify({'error': f"task not finished: {row['status']}",
                         'status': row['status'],
                         'error_detail': row['error']}), 409
+    try:
+        return jsonify(json.loads(row['result_json'])), 200
+    except (ValueError, TypeError):
+        return jsonify({'error': 'artifact is not valid JSON'}), 500
+
+
+# --------------------------------------------------------------------------
+# Web 控制台（session 鉴权，只读）
+# --------------------------------------------------------------------------
+# /v1/tasks 是给第三方客户端的开放 API，只认 Bearer（API Key / OAuth token）；
+# 浏览器登录用 session cookie。给开放 API 加 session 回退会扩大 CSRF 面，
+# 所以单独做一层只读包装，仅站内页面使用。后续其它 Bearer-only 功能补页面时
+# 沿用这个模式即可。
+def _web_task_owner():
+    return session.get('user')
+
+
+@async_tasks_bp.route('/tasks', methods=['GET'])
+async def async_tasks_page():
+    """异步任务台：查看自己提交的长任务状态与产物。"""
+    if not _web_task_owner():
+        return redirect('/login')
+    return await render_template('tasks.html', user_name=_web_task_owner())
+
+
+@async_tasks_bp.route('/api/async-tasks', methods=['GET'])
+async def web_list_tasks():
+    owner = _web_task_owner()
+    if not owner:
+        return jsonify({'error': 'unauthorized'}), 401
+    try:
+        limit = min(int(request.args.get('limit') or 20), _MAX_LIST)
+    except ValueError:
+        limit = 20
+    rows = await async_db_query(
+        "SELECT * FROM async_tasks WHERE owner = ? ORDER BY id DESC LIMIT ?",
+        (owner, limit))
+    return jsonify({'object': 'list', 'count': len(rows or []),
+                    'data': [_row_to_dict(r) for r in (rows or [])]}), 200
+
+
+async def _web_task_row(task_id, owner):
+    return await async_db_query(
+        "SELECT * FROM async_tasks WHERE task_id = ? AND owner = ?",
+        (task_id, owner))
+
+
+@async_tasks_bp.route('/api/async-tasks/<task_id>', methods=['GET'])
+async def web_get_task(task_id):
+    owner = _web_task_owner()
+    if not owner:
+        return jsonify({'error': 'unauthorized'}), 401
+    rows = await _web_task_row(task_id, owner)
+    if not rows:
+        return jsonify({'error': 'task not found'}), 404
+    return jsonify(_row_to_dict(rows[0])), 200
+
+
+@async_tasks_bp.route('/api/async-tasks/<task_id>/artifact', methods=['GET'])
+async def web_task_artifact(task_id):
+    owner = _web_task_owner()
+    if not owner:
+        return jsonify({'error': 'unauthorized'}), 401
+    rows = await _web_task_row(task_id, owner)
+    if not rows:
+        return jsonify({'error': 'task not found'}), 404
+    row = dict(rows[0])
+    if row.get('status') != 'success' or not row.get('result_json'):
+        return jsonify({'error': f"task not finished: {row.get('status')}"}), 409
     try:
         return jsonify(json.loads(row['result_json'])), 200
     except (ValueError, TypeError):

@@ -383,12 +383,65 @@ PAIRS = {
         "Backup key pool (comma separated, rotated; blank = keep, empty string = clear)",
     "名称（唯一）": "Name (unique)",
     "禁用模型（逗号分隔）": "Disabled models (comma separated)",
+    "模型能力（可选：按模型配置模态 / 思考）":
+        "Model capabilities (optional: per-model modalities / thinking)",
+    "厂商模板（可选，自动填充名称/地址）":
+        "Vendor preset (optional: auto-fills name / base URL)",
+    "— 自定义 —": "— Custom —",
+    "保存后自动拉取该厂商模型列表":
+        "fetches this vendor's model list after saving",
+    "> 文本</label>": "> Text</label>",
+    "> 图片</label>": "> Image</label>",
+    "> 音频</label>": "> Audio</label>",
+    "> 视频</label>": "> Video</label>",
+    "> 文件</label>": "> File</label>",
+    "> 思考</label>": "> Thinking</label>",
+    ">删</button>": ">Del</button>",
+    "'低'": "'Low'",
+    "'中'": "'Medium'",
+    "'高'": "'High'",
+    "'超高'": "'Ultra'",
+    "'极致'": "'Extreme'",
+    ": '无'": ": 'None'",
     "优先级（数字越小越优先）": "Priority (lower runs first)",
     "留空则不修改": "Leave blank to keep unchanged",
     "（留空不修改）": "(leave blank to keep)",
     "添加失败：": "Failed to add:",
     "添加": "Add",
     "备用": "Backup",
+    # 原始模式（上游把思考内联在正文，出口改写为标准 reasoning_content）
+    "原始模式（改写原始数据）": "Raw mode (rewrite raw data)",
+    "原始模式": "Raw mode",
+    "勾选后：该上游返回的是未经处理的原始文本，思考内容与回答混在正文里，形如 ":
+        "When enabled, this upstream returns unprocessed raw text: the thinking is mixed "
+        "into the body, for example ",
+    "网关会在返回前把思考拆到标准字段 ":
+        "The gateway splits the thinking into the standard field ",
+    "，正文只留回答。": ", leaving only the answer in the body.",
+    "若上游本身已按标准返回（思考走独立字段），请勿勾选。":
+        "Do not enable this if the upstream already returns standard output "
+        "(thinking in a separate field).",
+    "<think>思考</think>回答": "<think>reasoning</think>answer",
+    # 工具调用双向翻译层（上游能力）
+    "工具翻译": "Tool translation",
+    "不支持 Function Calling（启用工具调用翻译）":
+        "No native Function Calling (enable tool translation)",
+    "勾选后：把请求里的工具定义与约束写成结构化工具提示词发给模型，模型按约定输出结构化动作 JSON，网关再翻译回标准的 ":
+        "When enabled, the gateway writes the tool definitions and constraints into a structured "
+        "tool prompt; the model replies with a structured action JSON, which is translated back "
+        "into the standard ",
+    "适用于不认识 ": "Use this for upstreams that do not understand ",
+    " 的上游。支持原生函数调用时请勿勾选。":
+        ". Do not enable this if the upstream supports native function calling.",
+    "工具提示词位置 ": "Tool prompt placement ",
+    "用户提示词": "User prompt",
+    "两者": "Both",
+    # 上游表单分区标题（宽幅两列改版）
+    "基础信息": "Basic info",
+    "密钥与调度": "Keys & scheduling",
+    "模型能力（按模型配置模态 / 思考）":
+        "Model capabilities (per-model modalities / thinking)",
+    "协议兼容": "Protocol compatibility",
 
     # ---- 模型 / 价格 ----
     "可用模型": "Available models",
@@ -495,7 +548,7 @@ PAIRS = {
     # ------------------------------------------------------------------
     # admin_bans
     # ------------------------------------------------------------------
-    "IP 封禁、玩家封禁与登录安全事件审计":
+    "IP 封禁、用户封禁与登录安全事件审计":
         "IP bans, user bans and login security event auditing",
     "封禁管理 - 管理员后台": "Bans - Admin",
     "例如 1.2.3.4 或 2001:db8::/32": "e.g. 1.2.3.4 or 2001:db8::/32",
@@ -515,7 +568,7 @@ PAIRS = {
     "要封禁的用户名": "Username to ban",
     "用户名（可选）": "Username (optional)",
     "WAF 拦截数": "WAF blocks",
-    "暂无被封禁玩家": "No banned users",
+    "暂无被封禁用户": "No banned users",
     "安全事件审计": "Security event audit",
     "按用户名封禁": "Ban by username",
     "WAF 状态": "WAF status",
@@ -524,12 +577,11 @@ PAIRS = {
     "请填写用户名": "Please enter a username",
     "暂无安全事件": "No security events",
     "IP 封禁": "IP ban",
-    "已封禁玩家": "Banned users",
+    "已封禁用户": "Banned users",
     "已解除封禁": "Ban lifted",
     "用户不存在": "User not found",
-    "玩家已封禁": "User banned",
     "封禁管理": "Bans",
-    "玩家封禁": "User bans",
+    "用户封禁": "User bans",
     "到期时间": "Expires at",
     "风险等级": "Risk level",
     "安全事件": "Security events",
@@ -666,7 +718,7 @@ PAIRS = {
     "你好，请用一句话介绍你自己。": "Hello — introduce yourself in one sentence.",
     "可选，设定模型的角色与行为": "Optional; sets the model's role and behavior",
     "一句话介绍 Python：": "Describe Python in one sentence:",
-    "调用模型 - 管理员后台": "Call model - Admin",
+    "对话 - 管理员后台": "Chat - Admin",
     "最大输出 Token：": "Max output tokens: ",
     "你要发送给模型的内容": "The content you send to the model",
     "JSON 解析失败：": "Failed to parse JSON:",
@@ -1073,6 +1125,49 @@ PAIRS = {
     "启用治理": "Enable governance",
     "保存治理设置": "Save governance settings",
     "系统设置": "System settings",
+    # ---- 地域限制（按国家黑白名单） ----
+    "地域限制": "Region restrictions",
+    "按国家 / 省州 / 城市限制访问，可选黑名单或白名单。位置来源：Cloudflare 的 CF-IPCountry / CF-Region-Code / CF-IPCity（仅 Cloudflare 链路采信，防伪造头；后两个需在 Cloudflare 开启「Add visitor location headers」）；未接入 Cloudflare 时可配置本地 MaxMind City 库。静态资源、健康检查、内部端点、控制台应急接口与回环/内网来源永不限制。":
+        "Restrict access by country / state-province / city, as a blacklist or whitelist. "
+        "Location comes from Cloudflare's CF-IPCountry / CF-Region-Code / CF-IPCity headers "
+        "(trusted only on Cloudflare connections so they cannot be spoofed; the latter two "
+        "require enabling \"Add visitor location headers\" in Cloudflare); without Cloudflare "
+        "you can point to a local MaxMind City database. Static assets, health checks, internal "
+        "endpoints, the emergency console and loopback/private sources are never restricted.",
+    "省/州代码": "State/province codes",
+    "城市": "Cities",
+    "ISO 3166-2，形如 CN-ZJ；支持通配符 US-*；需位置头或本地 City 库才有数据":
+        "ISO 3166-2, e.g. CN-ZJ; wildcards like US-* allowed; needs location headers "
+        "or a local City DB",
+    "英文城市名，大小写不敏感；支持通配符，如 San*、*zhou":
+        "English city names, case-insensitive; wildcards like San*, *zhou allowed",
+    "在线兜底查询": "Online fallback lookup",
+    "本地拿不到国家时调用第三方 IP 库；客户端 IP 会发给该服务，结果按缓存时长复用（失败/查不到缓存 10 分钟）。":
+        "Calls a third-party IP database when the country cannot be resolved locally. "
+        "The client IP is sent to that service; results are cached (failures/no-match for 10 min).",
+    "启用在线查询": "Enable online lookup",
+    "服务商": "Provider",
+    "ip-api.com（HTTP，45 次/分钟）": "ip-api.com (HTTP, 45 req/min)",
+    "ipapi.co（HTTPS）": "ipapi.co (HTTPS)",
+    "ipwho.is（HTTPS，免密钥）": "ipwho.is (HTTPS, no key)",
+    "ipinfo.io（HTTPS，建议配 token）": "ipinfo.io (HTTPS, token recommended)",
+    "自定义 URL": "Custom URL",
+    "仅「自定义」时生效，支持 {ip} 与 {token}": "Used only with Custom; supports {ip} and {token}",
+    "超时（秒）": "Timeout (s)",
+    "缓存（小时）": "Cache (hours)",
+    "启用限制": "Enable restriction",
+    "模式": "Mode",
+    "黑名单（名单内拒绝）": "Blacklist (reject listed)",
+    "白名单（仅名单内放行）": "Whitelist (allow listed only)",
+    "国家代码": "Country codes",
+    "逗号分隔，如 CN,US,JP": "Comma separated, e.g. CN,US,JP",
+    "未知国家": "Unknown country",
+    "放行（拿不到国家时按放行处理）": "Allow (when the country cannot be resolved)",
+    "拒绝（拿不到国家时按拒绝处理）": "Block (when the country cannot be resolved)",
+    "保存地域限制": "Save region restrictions",
+    "国家来源: 本地库优先": "Country source: local DB first",
+    "国家来源: Cloudflare 头": "Country source: Cloudflare header",
+    "地域限制设置已保存，即时生效": "Region restriction settings saved and applied",
     "已由 WebUI 覆盖": "Overridden by web UI",
     "留空 = 不修改": "Leave blank to keep unchanged",
     "加载失败:": "Failed to load:",
@@ -1385,7 +1480,8 @@ PAIRS = {
     # ------------------------------------------------------------------
     # playground（对话）
     # ------------------------------------------------------------------
-    "调用模型 - Cloud LLM API 代理": "Call model - Cloud LLM API Proxy",
+    "对话": "Chat",
+    "对话 - Cloud LLM API 代理": "Chat - Cloud LLM API Proxy",
     "（可选）系统提示词 System Prompt：设定模型的角色与行为规则，随每次请求自动携带。":
         "(Optional) System prompt: sets the model's role and behavior and is sent "
         "with every request.",
@@ -1430,6 +1526,222 @@ PAIRS = {
     # ------------------------------------------------------------------
     # OAuth / OIDC
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # 系统设置页：注册式 OAuth 配置卡片（整句词条，避免被短词条切碎）
+    # ------------------------------------------------------------------
+    "第三方应用授权的有效期、应用图标体积上限、每人可创建的应用数，以及是否开放动态注册端点（无论开关如何，注册都必须先登录）。保存后即时生效；已发出的授权仍按原有效期计算。":
+        "Grant validity, app logo size limit, per-user app cap, and whether the dynamic registration "
+        "endpoint is enabled (login is always required). Changes take effect immediately; "
+        "existing grants keep their original expiry.",
+    "注册式 OAuth": "Registered OAuth Apps",
+    "授权有效期（天）": "Grant validity (days)",
+    "图标上限（KB）": "Logo limit (KB)",
+    "每人应用上限": "Apps per user",
+    "开放动态注册端点（仍需登录）": "Enable dynamic registration (login still required)",
+    "保存 OAuth 设置": "Save OAuth settings",
+    "OAuth 设置已保存，即时生效": "OAuth settings saved, effective immediately",
+
+    # ------------------------------------------------------------------
+    # 系统设置页：多媒体计价 / 渠道调度 / 网关策略（长句优先，避免被「保存」「设置」等短词条切碎）
+    # ------------------------------------------------------------------
+    "图片 / 音频 / 视频 / rerank 的单价（¥），扣费时按实际用量计算。保存后即时生效，无需重启。":
+        "Unit prices (CNY) for images / audio / video / rerank, charged by actual usage. "
+        "Changes take effect immediately; no restart needed.",
+    "渠道亲和让同一用户与模型在一段时间内粘住同一上游；冷却上限控制连续失败后的指数退避封顶。保存后下一次调度即生效。":
+        "Channel affinity keeps the same user and model on one upstream for a period; the "
+        "cooldown cap limits exponential backoff after repeated failures. Applies to the next routing decision.",
+    "默认语言、健康明细与指标端点的可见范围、联网搜索后端。保存后即时生效；探针地址 /health 与 /ready 始终公开。":
+        "Default language, visibility of health details and metrics, and the web-search backend. "
+        "Changes take effect immediately; /health and /ready remain public.",
+    "多媒体计价": "Media pricing",
+    "每张图片": "Per image",
+    "每 KB 音频": "Per KB audio",
+    "每段视频": "Per video",
+    "rerank 每文档": "Per rerank doc",
+    "保存计价设置": "Save pricing settings",
+    "渠道调度": "Channel routing",
+    "亲和有效期（秒）": "Affinity TTL (seconds)",
+    "冷却上限（秒）": "Cooldown cap (seconds)",
+    "保存调度设置": "Save routing settings",
+    "网关策略": "Gateway policy",
+    "默认语言": "Default language",
+    "简体中文": "Simplified Chinese",
+    "搜索后端": "Search backend",
+    "DuckDuckGo（无需密钥）": "DuckDuckGo (no API key)",
+    "健康明细仅内网可见": "Health details internal only",
+    "放行私网访问 /metrics": "Allow private networks on /metrics",
+    "保存网关策略": "Save gateway policy",
+    "计价设置已保存，即时生效": "Pricing settings saved, effective immediately",
+    "调度设置已保存，即时生效": "Routing settings saved, effective immediately",
+    "网关策略已保存，即时生效": "Gateway policy saved, effective immediately",
+
+    # ------------------------------------------------------------------
+    # 系统设置页：对话治理 / 集群负载权重 / 在线支付（整句优先）
+    # ------------------------------------------------------------------
+    "限制对话随请求携带的历史消息条数与单条消息落库长度。填 0 表示不限制，保存后下一次对话即生效。":
+        "Cap the history messages sent with each chat request and the length stored per message. "
+        "Use 0 for unlimited. Applies to the next conversation.",
+    "LB 选主时按 CPU / 内存 / 连接数打分，得分越低越空闲。三项建议合计为 1，保存后下一次打分即生效。":
+        "The LB scores nodes by CPU / memory / connection count; lower means idler. "
+        "The three weights should sum to 1. Applies to the next scoring round.",
+    "全局开关与回调地址基址。渠道密钥仍只在配置文件的 payments.methods 段配置，不在此处展示；挂在子路径时回调基址需带上挂载点前缀。":
+        "Global toggle and callback base URL. Provider secrets stay in the config file's "
+        "payments.methods section and are never shown here. Include the mount path prefix when deployed under a subpath.",
+    "对话治理": "Chat governance",
+    "历史消息条数上限": "History message cap",
+    "单条消息最大字符数": "Max characters per message",
+    "保存对话设置": "Save chat settings",
+    "集群负载权重": "Cluster load weights",
+    "内存": "Memory",
+    "连接数": "Connections",
+    "保存权重设置": "Save weight settings",
+    "在线支付": "Online payments",
+    "启用在线支付": "Enable online payments",
+    "回调地址基址": "Callback base URL",
+    "保存支付设置": "Save payment settings",
+    "对话设置已保存，即时生效": "Chat settings saved, effective immediately",
+    "权重设置已保存，即时生效": "Weight settings saved, effective immediately",
+    "支付设置已保存，即时生效": "Payment settings saved, effective immediately",
+    # 支付渠道明细（payment_<channel>；整句优先，含 JS 拼接片段）
+    "全局开关与回调地址基址；下方可逐渠道配置商户参数与密钥，保存即时生效（registry 下单/回调时现读）。密钥类字段只写不读——回显为 ******，留空或保持 ****** 表示不修改；清除密钥请改配置文件的 payments.methods 段。挂在子路径时回调基址需带上挂载点前缀。":
+        "Global toggle and callback base URL. Configure each channel's merchant parameters and keys "
+        "below; changes apply immediately (the registry re-reads config on every order/callback). "
+        "Secret fields are write-only and echoed as ****** - blank or ****** means keep unchanged; "
+        "to remove a key, edit the payments.methods section of the config file. "
+        "Include the mount path prefix when deployed under a subpath.",
+    "支付渠道「": "Payment channel \"",
+    "」已保存，即时生效": "\" saved, effective immediately",
+    "支付渠道": "Channel",
+    "启用渠道": "Enable channel",
+    "网关地址": "Gateway URL",
+    "商户 ID": "Merchant ID",
+    "商户号": "Merchant number",
+    "商户密钥": "Merchant key",
+    "APIv2 密钥": "APIv2 key",
+    "下单方式": "Order mode",
+    "下单类型": "Order type",
+    "应用 ID": "App ID",
+    "应用私钥": "App private key",
+    "支付宝公钥": "Alipay public key",
+    "运行模式": "Mode",
+    "币种": "Currency",
+
+    # ------------------------------------------------------------------
+    # 设置页：登录设备 / 活跃会话（含 JS 里的文案，整句优先）
+    # ------------------------------------------------------------------
+    "这里是当前账号的活跃登录会话。发现陌生设备请立即移除，必要时顺手改密码。":
+        "Active sign-in sessions for this account. Remove any unfamiliar device immediately "
+        "and consider changing your password.",
+    "移除后该设备会立即退出登录，确定继续？":
+        "That device will be signed out immediately. Continue?",
+    "登录设备": "Signed-in devices",
+    "刷新列表": "Refresh list",
+    "活跃会话：": "Active sessions: ",
+    "活跃会话": "Active sessions",
+    "上限": "Limit",
+    "暂无活跃会话": "No active sessions",
+    "未知设备": "Unknown device",
+    "当前设备 · ": "This device - ",
+    "最后活跃": "Last active",
+    "移除": "Remove",
+    "移除失败": "Failed to remove",
+    "已移除该设备": "Device removed",
+
+    # ------------------------------------------------------------------
+    # 管理员：外部登录（OIDC）提供方配置
+    # ------------------------------------------------------------------
+    "外部登录（OIDC） - 管理员后台": "External login (OIDC) - Admin",
+    "外部登录（OIDC）": "External login (OIDC)",
+    "配置第三方身份提供方，让用户用外部账号登录。密钥只写不读，列表里只显示是否已设置；端点留空时按 Issuer 自动发现。":
+        "Configure third-party identity providers so users can sign in with external accounts. "
+        "Secrets are write-only; the list only shows whether one is set. Endpoints are auto-discovered from the Issuer when left blank.",
+    "已配置提供方": "Configured providers",
+    "添加提供方": "Add provider",
+    "编辑提供方": "Edit provider",
+    "标识": "Key",
+    "自动建号": "Auto-create users",
+    "排序": "Order",
+    "内部标识（必填，创建后不可改）": "Internal key (required, cannot be changed later)",
+    "Issuer（填写后可自动发现端点）": "Issuer (endpoints are auto-discovered)",
+    "Client Secret": "Client secret",
+    "授权端点（可选）": "Authorization endpoint (optional)",
+    "令牌端点（可选）": "Token endpoint (optional)",
+    "用户信息端点（可选）": "Userinfo endpoint (optional)",
+    "首次登录自动创建账号": "Create an account automatically on first sign-in",
+    "应用凭证": "App credentials",
+    "端点（留空按 Issuer 自动发现）": "Endpoints (blank = auto-discover from Issuer)",
+    "行为": "Behavior",
+    "（留空表示不修改）": " (leave blank to keep unchanged)",
+    "还没有配置任何提供方": "No providers configured yet",
+    "请填写内部标识": "Please enter an internal key",
+    "删除「": "Delete ",
+    "」后该登录方式立即不可用，确定继续？": "? This sign-in method will stop working immediately. Continue?",
+    "已更新": "Updated",
+    "已删除": "Deleted",
+    "已保存": "Saved",
+
+    # ------------------------------------------------------------------
+    # 封禁管理：自动封禁规则面板
+    # ------------------------------------------------------------------
+    "触发次数、观察窗口与封禁时长均可单独调整。时长表达式支持变量 n（第 n 次触发），例如 n * 10 表示按分钟递增；保存后即时生效。":
+        "Trigger count, observation window and ban duration can each be tuned independently. "
+        "The duration expression supports the variable n (the n-th trigger), e.g. n * 10 "
+        "increases by minutes. Changes take effect immediately.",
+    "自动封禁规则": "Auto-ban rules",
+    "保存规则": "Save rules",
+    "已保存，即时生效": "Saved, effective immediately",
+    "触发次数": "Trigger count",
+    "观察窗口（秒）": "Window (seconds)",
+    "观察窗口": "Window",
+    "时长表达式": "Duration expression",
+    "最短": "Minimum",
+    "最长": "Maximum",
+    "即时生效": "Effective immediately",
+
+    # ------------------------------------------------------------------
+    # 管理员：订阅套餐配置
+    # ------------------------------------------------------------------
+    "套餐配置 - 管理员后台": "Plan management - Admin",
+    "套餐配置": "Plan management",
+    "管理订阅套餐的价格、周期与赠送额度。下架只停止新订阅，已有订阅不受影响；赠送额度扣费时优先使用，退款只退额度不退余额。":
+        "Manage plan price, period and granted quota. Unpublishing only stops new subscriptions; "
+        "existing ones are unaffected. Granted quota is consumed before balance and refunds "
+        "restore quota, never cash.",
+    "全部套餐": "All plans",
+    "新建套餐": "New plan",
+    "编辑套餐": "Edit plan",
+    "套餐标识（必填，创建后不可改）": "Plan ID (required, cannot be changed later)",
+    "套餐名称（必填）": "Plan name (required)",
+    "简介": "Description",
+    "价格（¥）": "Price (CNY)",
+    "价格": "Price",
+    "周期（天）": "Period (days)",
+    "周期": "Period",
+    "每周期赠送额度（¥）": "Granted quota per period (CNY)",
+    "赠送额度": "Granted quota",
+    "权益（逗号分隔）": "Benefits (comma-separated)",
+    "权益": "Benefits",
+    "更高优先级, 更长上下文": "Higher priority, longer context",
+    "上架（可新订阅）": "Published (open for new subscriptions)",
+    "还没有套餐": "No plans yet",
+    "已上架": "Published",
+    "已下架": "Unpublished",
+    "下架": "Unpublish",
+    "上架": "Publish",
+    "下架后不能再新订阅，已有订阅不受影响。确定继续？":
+        "No new subscriptions after unpublishing; existing ones are unaffected. Continue?",
+    "请填写套餐名称": "Please enter a plan name",
+    "请填写套餐标识": "Please enter a plan ID",
+    " 天": " days",
+
+    # 充值记录：查单兜底按钮
+    "查单": "Recheck payment",
+    "已确认到账": "Payment confirmed, balance credited",
+    "支付尚未完成，请稍后再试": "Payment not completed yet, please try again later",
+    "查单失败": "Failed to recheck payment",
+    "查单兜底：支付回调丢失时，由用户主动触发向网关查单并补入账":
+        "Recheck fallback: when the payment callback is lost, the user can trigger "
+        "an order query to credit the balance",
     "授权 {{ client.client_name }}": "Authorize {{ client.client_name }}",
     "请求访问你的账号（当前登录：": "wants to access your account (signed in as ",
     "以下权限为高危权限，授予后应用可对你账号执行敏感操作（如修改密码、转账、管理 API Key）。请确认你完全信任该应用后再授权。":
@@ -1437,6 +1749,9 @@ PAIRS = {
         "actions on your account (change your password, transfer money, manage API "
         "Keys). Only authorize apps you fully trust.",
     "授权确认": "Authorization",
+    "应用标识": "Application ID",
+    "权限范围": "Permissions",
+    "授权未完成": "Authorization not completed",
     "应用": "Application",
     "授权": "Authorize",
     "请求访问你的账号，请先登录。": "wants to access your account. Please sign in first.",

@@ -48,6 +48,13 @@ config.json
 config.toml
 !config.yaml.example
 !config.example.yaml
+# 环境隔离产物（environments.py 生成：-e dev / -e test）
+# 内含自动生成的会话/JWT 密钥，绝不入库
+config.dev.yaml
+config.test.yaml
+config.development.yaml
+config.testing.yaml
+data/
 
 # --- 日志 ---
 *.log

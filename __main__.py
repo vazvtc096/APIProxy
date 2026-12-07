@@ -19,6 +19,15 @@ import logging
 import os
 import sys
 
+# ── 运行环境切换（-e / -env / --environment）：必须早于任何项目模块 import ──
+# configs.py 在 import 阶段就把 DB_TYPE / DB_PATH / REDIS_URL / PORT 固化成常量，
+# db.py 又据此定下 _POSTGRES 分支；晚于 import 的任何覆盖都改不动已绑定的行为。
+# 详见 environments.py。未指定时返回 None，行为与以前完全一致。
+from .environments import setup_from_argv as _setup_environment
+from .environments import ENVIRONMENTS as _ENVIRONMENTS
+
+_ENV_SUMMARY = _setup_environment()
+
 # ── 可选：VirtualRouter / Floyd 虚拟网络劫持 ──
 # 设置 FLOYD_ENABLE=1 时，在任何网络库 import 之前安装 FloydSocket，
 # 让本进程透明跑在 VirtualRouter 的虚拟网络（跨网段/多设备模拟）。
@@ -42,6 +51,17 @@ if os.getenv("FLOYD_ENABLE") == "1":
                 logging.getLogger(__name__).warning("Floyd IP dump 失败：%s", _e2)
     except Exception as _e:
         logging.getLogger(__name__).error("Floyd 安装失败：%s", _e)
+
+# ── Windows 事件循环：规避 Proactor 在连接重置/线程退出时的崩溃 ──
+# 现象：asyncio.windows_events._poll 对已完成的 future 调 set_exception，
+# 抛 InvalidStateError，直接击穿 run_forever（WinError 995）。
+# 切到 Selector 事件循环；本项目运行期不使用 asyncio.create_subprocess_*，
+# 兼容性无影响。确需 Proactor 的场景可设 APIPROXY_WIN_PROACTOR=1 关闭本兜底。
+if sys.platform == "win32" and os.getenv("APIPROXY_WIN_PROACTOR", "").lower() not in ("1", "true", "yes"):
+    try:
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    except Exception:
+        pass
 
 from .app import app, BASE_DIR
 from .configs import DB_PATH, OAUTH_JWT_SECRET, SSL_ENABLED
@@ -284,11 +304,18 @@ def start_background_services() -> None:
     except Exception as e:
         logger.error(f"Pricing reload from DB failed: {e}")
 
-    try:
-        core._start_debug_console_server_thread()
-        logger.info("Debug Console server starting")
-    except Exception as e:
-        logger.error(f"Failed to start Debug Console server: {e}")
+    # Debug Console 独立监听线程：仅在开关打开时启动。
+    # 历史实现无条件启动，导致 DEBUG_CONSOLE_ENABLED=false 只管住了 API 鉴权、
+    # 却依然在硬编码端口 5001 上 0.0.0.0 监听并把密钥打进日志——既多开一个
+    # 对外端口，也会和同端口的隔离环境实例抢监听。
+    if not configs.DEBUG_CONSOLE_ENABLED:
+        logger.info("Debug Console 已关闭（DEBUG_CONSOLE_ENABLED=false），跳过独立监听线程")
+    else:
+        try:
+            core._start_debug_console_server_thread()
+            logger.info("Debug Console server starting")
+        except Exception as e:
+            logger.error(f"Failed to start Debug Console server: {e}")
 
     try:
         from .scheduler import start_scheduler
@@ -394,6 +421,17 @@ def ensure_self_signed_cert(cert_path: str, key_path: str) -> None:
 # 服务启动
 # ============================================================================
 
+def _mounted_app():
+    """按挂载点（MOUNT_PATH）包装 ASGI 应用。
+
+    未配置挂载点（空 / "/"）时原样返回 app，链路零改动零开销；
+    配置了才启用 MountPathMiddleware（剥前缀 + 出站补前缀）。
+    """
+    from .configs import MOUNT_PATH
+    from . import mount_path as _mount
+    return _mount.wrap(app, MOUNT_PATH)
+
+
 def serve_https() -> None:
     from hypercorn.asyncio import serve
     from hypercorn.config import Config as HyperConfig
@@ -427,7 +465,7 @@ def serve_https() -> None:
     _apply_hypercorn_file_config(config)
 
     logger.info(f"HTTPS enabled, listening on port {HTTPS_PORT} (TLS 1.2/1.3)")
-    asyncio.run(serve(app, config))
+    asyncio.run(serve(_mounted_app(), config))
 
 
 def _pick_random_port() -> int:
@@ -535,7 +573,7 @@ def _serve_http_hypercorn(host: str, port: int, debug: bool) -> None:
     _apply_hypercorn_file_config(cfg)
 
     logger.info("HTTP 服务经由 Hypercorn 启动（ASGI 生产服务器）")
-    asyncio.run(serve(app, cfg))
+    asyncio.run(serve(_mounted_app(), cfg))
 
 
 def _build_arg_parser() -> "argparse.ArgumentParser":
@@ -556,6 +594,11 @@ def _build_arg_parser() -> "argparse.ArgumentParser":
 
     # ---- 通用 / 服务绑定 ----
     g = p.add_argument_group("通用 / 服务绑定")
+    g.add_argument("-e", "--environment", dest="environment", default=None,
+                   choices=list(_ENVIRONMENTS),
+                   help="运行环境：development 走隔离 sqlite 库与独立端口/配置，"
+                        "production 用真实配置，testing 走隔离库。别名 dev/prod/test/"
+                        "devlop 等亦可（由 environments.py 在 import 前解析，此处仅作 --help 展示）")
     g.add_argument("--host", dest="BIND_HOST", default=None,
                    help="HTTP/HTTPS 监听地址（默认 0.0.0.0）")
     g.add_argument("--port", dest="PORT", type=int, default=None,
@@ -814,12 +857,20 @@ def main() -> None:
     # 把提供的覆盖项组装成 {配置项名: value}，交给 configs 统一写回并修正派生值
     _overrides = {}
     for _k, _v in vars(_ns).items():
-        if _k in ("version", "log_level", "print_config"):
+        if _k in ("version", "log_level", "print_config", "environment"):
             continue
         if _v is None:
             continue
         _overrides[_k] = _v
     configs.apply_cli_overrides(_overrides)
+
+    # 环境隔离硬校验：`-e dev` 时若 DB 被外部环境变量/命令行指到真实库，直接拒启。
+    # 放在 apply_cli_overrides 之后，连 `-e dev --db-type postgres` 这种自相矛盾的
+    # 组合也能拦住（那一刻 configs.DB_TYPE 已被改成 postgres）。
+    if _ENV_SUMMARY:
+        from .environments import verify_loaded_config as _verify_env, banner as _env_banner
+        _verify_env()
+        logger.info("\n%s", _env_banner(_ENV_SUMMARY))
 
     if _ns.print_config:
         _print_effective_config()

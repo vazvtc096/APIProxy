@@ -7,14 +7,15 @@
 
 语义（与 tokenpolicy 一致的软限制）：
 - 请求入口（core_tasks 三条计费路径预扣费前）调用 check_owner，超限抛
-  ValueError -> 客户端收到 400 业务错误；单次请求可能略超预算（当次不回滚），
-  超限在下次请求拦截。
+  BudgetExceededError（ValueError 子类）-> 客户端收到 402 业务错误；单次请求
+  可能略超预算（当次不回滚），超限在下次请求拦截。
 - 计费落点调用 accrue_usage，把本次 total_cost 累计进当月；
   原子单语句 UPDATE（CASE 判月），无读-改-写竞态。
 """
 import logging
 
 from . import db
+from .utils.errors import BudgetExceededError
 
 
 def _get_conn():
@@ -157,10 +158,13 @@ def _reset_month(owner: str, cur_month: str):
 
 
 def check_or_raise(owner: str):
-    """供 core_tasks 调用：超预算抛 ValueError（业务错误 -> 客户端 400）。"""
+    """供 core_tasks 调用：超预算抛业务错误（BudgetExceededError -> 客户端 402）。
+
+    继承 ValueError，worker 仍按业务错误原样透传提示文案。
+    """
     ok, reason = check_owner(owner)
     if not ok:
-        raise ValueError(reason)
+        raise BudgetExceededError(reason)
 
 
 def accrue_usage(owner: str, cost: float):

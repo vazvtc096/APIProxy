@@ -15,7 +15,7 @@ from . import tokenpolicy
 from . import budget
 from . import balance_alert
 from . import configs
-from .constants import MAX_OVERDRAFT
+from .utils.errors import InsufficientBalanceError, error_meta, error_status
 
 
 def _accrue_token_usage(apikey_obj, total_cost: float):
@@ -32,6 +32,36 @@ def _accrue_token_usage(apikey_obj, total_cost: float):
         budget.accrue_usage(getattr(apikey_obj, 'owner', None), total_cost)
     except Exception as e:
         logging.error(f"accrue monthly budget failed: {e}")
+
+
+def _prepare_upstream_call(req_data: dict, upstream_name: str, model: str, mapped_model: str):
+    """按候选上游的能力组装本次调用参数，返回 (messages, kwargs, tool_plan)。
+
+    双向翻译层必须在这里（候选循环内）判定：故障转移换上游时，不同上游对
+    Function Calling 的支持不同，映射后的模型名也可能不同。任何异常都退回
+    原始请求，绝不因为翻译层阻断调用。
+    """
+    try:
+        from . import tool_translate as _tt
+        plan = _tt.plan_for(req_data, upstream_name, model, mapped_model=mapped_model)
+        eff = _tt.apply_request(req_data, plan) if plan else req_data
+        messages = eff.get('messages')
+        kwargs = {k: v for k, v in eff.items() if k not in ('model', 'messages', 'stream')}
+        return messages, kwargs, plan
+    except Exception as e:
+        logging.error(f"tool translate prepare failed: {e}")
+        original_kwargs = {k: v for k, v in req_data.items()
+                           if k not in ('model', 'messages', 'stream')}
+        return req_data.get('messages'), original_kwargs, None
+
+
+def _feed_stream_rewriters(data: dict, raw_rw, tool_rw) -> list:
+    """把一个上游 chunk 依次送过泄露扫描后的改写器链，返回应下发的 chunk 列表。"""
+    if raw_rw is not None:
+        data = raw_rw.feed_chunk(data)
+    if tool_rw is not None:
+        return tool_rw.feed_chunk(data)
+    return [data]
 
 
 def _extract_usage_extra(_up_usage):
@@ -144,12 +174,17 @@ class UserTaskManager:
                     else:
                         logging.warning(f"Future already done for user {user}, result discarded")
             except ValueError as e:
-                # 业务错误（余额不足等）返回具体信息
+                # 业务错误（余额不足等）返回具体信息；流式额外带上机器可读的
+                # code/status，便于客户端在 HTTP 头已发出的情况下区分错误类型。
                 error_msg = str(e)
                 if is_stream:
                     chunk_queue = task_data.get('chunk_queue')
                     if chunk_queue:
-                        await chunk_queue.put(('error', error_msg))
+                        await chunk_queue.put(('error', {
+                            'message': error_msg,
+                            'status': error_status(e),
+                            **error_meta(e),
+                        }))
                 else:
                     future = task_data.get('future')
                     if future and not future.done():
@@ -198,7 +233,7 @@ class UserTaskManager:
         # 在预扣费之前直接拒绝（避免预扣→上游报错→退款的无效循环）
         _mod = modality.scan_modalities(messages)
         if modality.has_non_text(_mod) and not any(
-                upstreams.upstream_supports_vision(n) for _c, n, _m in chain):
+                upstreams.upstream_supports_vision(n, model) for _c, n, _m in chain):
             raise ValueError(
                 f"Model '{model}' does not support multimodal input "
                 f"(image/audio/file parts detected: {_mod})")
@@ -216,22 +251,27 @@ class UserTaskManager:
         # 原子预扣费（事务锁定，防止并发竞态超支）
         success, balence, msg = await asyncio.to_thread(_atomic_pre_deduct_balence, apikey_obj.owner, input_cost)
         if not success:
-            raise ValueError(f"Insufficient balence: {msg}")
+            raise InsufficientBalanceError(f"Insufficient balance: {msg}")
 
         # 逐候选故障转移调用上游
         response = None
         upstream_name = None
+        tool_plan = None
         last_err = None
         for client, cand_name, mapped_model in chain:
             t0 = time.perf_counter()
             try:
+                # 双向翻译层按本次候选的能力决定是否启用（换上游会换计划）
+                _msgs, _kwargs, _plan = _prepare_upstream_call(
+                    req_data, cand_name, model, mapped_model)
                 response = await client.chat.completions.create(
                     model=mapped_model,
-                    messages=messages,
+                    messages=_msgs,
                     timeout=300,  # 5分钟超时
-                    **kwargs
+                    **_kwargs
                 )
                 upstream_name = cand_name
+                tool_plan = _plan
                 upstreams.report_upstream_ok(client)
                 routing.record_success(cand_name, (time.perf_counter() - t0) * 1000)
                 routing.note_affinity(_aff, cand_name)
@@ -253,7 +293,11 @@ class UserTaskManager:
                 pass
             raise RuntimeError(f"Upstream API error: {last_err}")
 
-        result_text = response.choices[0].message.content
+        _msg = response.choices[0].message
+        result_text = _msg.content or ''
+        _rc = getattr(_msg, 'reasoning_content', None) or getattr(_msg, 'reasoning', None)
+        if _rc:
+            result_text += _rc
 
         # 捕获上游真实 usage token + 扩展字段（reasoning / 缓存命中）
         _up_usage = getattr(response, 'usage', None)
@@ -281,13 +325,10 @@ class UserTaskManager:
         # 余额预警（低于阈值 -> 站内通知 + 邮件，冷却期去重；内部自吞异常）
         await balance_alert.maybe_alert(apikey_obj.owner, new_balence)
 
-        # 检查是否超支
+        # 结算一律照扣，余额允许为负（拦截只发生在预扣费阶段）
         if new_balence < 0:
-            overdraft_amount = abs(new_balence)
-            if overdraft_amount > MAX_OVERDRAFT:
-                logging.warning(f"User {apikey_obj.owner} exceeded overdraft limit: used {total_cost}, new balence {new_balence}, overdraft {overdraft_amount}, limit {MAX_OVERDRAFT}")
-            else:
-                logging.info(f"User {apikey_obj.owner} minor overdraft: used {total_cost}, new balence {new_balence}, overdraft {overdraft_amount}")
+            logging.info(f"User {apikey_obj.owner} overdrawn: used {total_cost}, "
+                         f"new balence {new_balence}, overdraft {abs(new_balence)}")
         else:
             logging.info(f"User {apikey_obj.owner} used model {model} (upstream={upstream_name}), cost {total_cost}, new balence {new_balence}")
 
@@ -313,6 +354,23 @@ class UserTaskManager:
                 out['choices'][0]['message']['content'] = _lgres['text']
         except Exception as e:
             logging.error(f"leak guard failed: {e}")
+
+        # 原始模式（上游开关）：把内联 <think>...</think> 思考块从正文搬到
+        # reasoning_content。纯出口整形，不影响计费（计费按上游原始输出算）。
+        if upstreams.is_raw_mode(upstream_name):
+            try:
+                from . import raw_rewrite as _rr
+                out = _rr.rewrite_message(out)
+            except Exception as e:
+                logging.error(f"raw mode rewrite failed: {e}")
+
+        # 双向翻译层（反向）：结构化动作 JSON -> 标准 message.tool_calls
+        if tool_plan is not None:
+            try:
+                from . import tool_translate as _tt
+                out = _tt.apply_response(out, tool_plan)
+            except Exception as e:
+                logging.error(f"tool translate response failed: {e}")
         return out
 
     async def _process_stream_task(self, task_data: dict, chunk_queue: asyncio.Queue):
@@ -341,7 +399,7 @@ class UserTaskManager:
         # 多模态预检测（预扣费前拒绝）
         _mod = modality.scan_modalities(messages)
         if modality.has_non_text(_mod) and not any(
-                upstreams.upstream_supports_vision(n) for _c, n, _m in chain):
+                upstreams.upstream_supports_vision(n, model) for _c, n, _m in chain):
             raise ValueError(
                 f"Model '{model}' does not support multimodal input "
                 f"(image/audio/file parts detected: {_mod})")
@@ -359,39 +417,44 @@ class UserTaskManager:
         # 原子预扣费（事务锁定，防止并发竞态超支）
         success, balence, msg = await asyncio.to_thread(_atomic_pre_deduct_balence, apikey_obj.owner, input_cost)
         if not success:
-            raise ValueError(f"Insufficient balence: {msg}")
+            raise InsufficientBalanceError(f"Insufficient balance: {msg}")
 
         # 逐候选故障转移：流创建阶段失败可切换下一个候选（尚无数据流出，切换安全）
         stream = None
         upstream_name = None
+        tool_plan = None
         last_err = None
         for client, cand_name, mapped_model in chain:
             t0 = time.perf_counter()
             try:
+                # 双向翻译层按本次候选的能力决定是否启用（换上游会换计划）
+                _msgs, _kwargs, _plan = _prepare_upstream_call(
+                    req_data, cand_name, model, mapped_model)
                 # 请求上游在最后一个 chunk 携带 usage（真实 token 校准用）；
                 # 少数上游不认识 stream_options 时回退为不带该参数重试一次。
                 try:
-                    if 'stream_options' in kwargs:
+                    if 'stream_options' in _kwargs:
                         raise TypeError('caller provided stream_options')
                     stream = await client.chat.completions.create(
                         model=mapped_model,
-                        messages=messages,
+                        messages=_msgs,
                         stream=True,
                         timeout=300,
                         stream_options={'include_usage': True},
-                        **kwargs
+                        **_kwargs
                     )
                 except Exception as _se:
                     if 'stream_options' not in str(_se) and not isinstance(_se, TypeError):
                         raise
                     stream = await client.chat.completions.create(
                         model=mapped_model,
-                        messages=messages,
+                        messages=_msgs,
                         stream=True,
                         timeout=300,
-                        **kwargs
+                        **_kwargs
                     )
                 upstream_name = cand_name
+                tool_plan = _plan
                 upstreams.report_upstream_ok(client)
                 routing.record_success(cand_name, (time.perf_counter() - t0) * 1000)
                 routing.note_affinity(_aff, cand_name)
@@ -432,7 +495,61 @@ class UserTaskManager:
             logging.error(f"leak guard stream init failed: {e}")
             _lgfeed = None
 
-        async for chunk in stream:
+        # 原始模式（上游开关）：流式把内联 <think> 思考块拆到 reasoning_content。
+        # 拆分需要跨 chunk 状态（标签可能被切在两个字块之间），故每请求一个实例。
+        _raw_rw = None
+        if upstreams.is_raw_mode(upstream_name):
+            try:
+                from . import raw_rewrite as _rr
+                _raw_rw = _rr.StreamRewriter()
+            except Exception as e:
+                logging.error(f"raw mode stream init failed: {e}")
+                _raw_rw = None
+
+        # 双向翻译层（反向）：结构化动作 JSON -> 标准 delta.tool_calls。
+        # 与 raw_rw 串行：先拆思考标签，再判定/翻译动作 JSON。
+        _tool_rw = None
+        if tool_plan is not None:
+            try:
+                from . import tool_translate as _tt
+                _tool_rw = _tt.StreamToolTranslator(tool_plan, model)
+            except Exception as e:
+                logging.error(f"tool translate stream init failed: {e}")
+                _tool_rw = None
+
+        # 客户端可中断通道（chat_proxy / playground 注入的 cancel_event）：
+        # 客户端断开或显式「停止生成」时置位，worker 立即关闭上游流并按已产生内容结算，
+        # 而不是继续把上游剩余内容读完（白烧 token，还把该用户后续排队请求堵在身后）。
+        _cancel = task_data.get('cancel_event')
+        _on_cancel = task_data.get('on_cancel')
+        _cancelled = False
+        _ait = stream.__aiter__()
+        _pending = None
+        while True:
+            if _pending is None:
+                _pending = asyncio.ensure_future(_ait.__anext__())
+            # 0.5s 一轮检查取消：chunk 间隔内不长时间空等，也不打断正在等待的读
+            if _cancel is not None and _cancel.is_set():
+                _cancelled = True
+                _pending.cancel()
+                try:
+                    await _pending
+                except BaseException:
+                    pass
+                _pending = None
+                break
+            _ready, _ = await asyncio.wait({_pending}, timeout=0.5)
+            if not _ready:
+                continue
+            try:
+                chunk = _pending.result()
+            except StopAsyncIteration:
+                _pending = None
+                break
+            except Exception:
+                _pending = None
+                raise
+            _pending = None
             # 将原始 chunk 转发给客户端（delta 先过泄露扫描）
             data = chunk.model_dump()
             if _lgfeed is not None:
@@ -443,12 +560,19 @@ class UserTaskManager:
                         _delta['content'] = _lgfeed(_d)
                 except Exception as e:
                     logging.error(f"leak guard stream feed failed: {e}")
-            await chunk_queue.put(('data', data))
+            # 泄露扫描之后再整形：扫描覆盖上游原文；翻译器可能缓冲整段动作 JSON，
+            # 故返回的是「应下发 chunk 列表」（可能为空）。
+            for _out_chunk in _feed_stream_rewriters(data, _raw_rw, _tool_rw):
+                await chunk_queue.put(('data', _out_chunk))
             # 收集输出内容
             if chunk.choices and len(chunk.choices) > 0:
                 delta = chunk.choices[0].delta
                 if delta.content:
                     output_text += delta.content
+                # 思考内容同样按输出计费（未启用真实 token 计费时尤其重要）
+                _rc = getattr(delta, 'reasoning_content', None) or getattr(delta, 'reasoning', None)
+                if _rc:
+                    output_text += _rc
             # 最后一个 chunk 的 usage（choices 为空，仅带 usage）
             _cu = getattr(chunk, 'usage', None)
             if _cu is not None:
@@ -464,8 +588,62 @@ class UserTaskManager:
                 if _rc is not None:
                     real_cache = _rc
 
-        # 流式结束标记
-        await chunk_queue.put(('done', None))
+        if _cancelled:
+            # 打断：先关上游连接，再按「已产生内容」结算（客户端已消费的字照扣）
+            try:
+                _closer = getattr(stream, 'close', None)
+                if callable(_closer):
+                    _cr = _closer()
+                    if asyncio.iscoroutine(_cr):
+                        await _cr
+            except Exception as e:
+                logging.info(f"stream close after cancel skipped: {e}")
+
+        # 原始模式：流结束时把改写器扣住的残余（可疑的半个标签 / 未闭合思考）补发出去。
+        # 这段文本此前从未经过泄露扫描，补发前先过一遍；若还挂了工具翻译器，
+        # 必须先喂给它（否则动作 JSON 的尾巴会丢）。
+        # 被打断时客户端已离开，补发无人消费，直接丢弃。
+        if (not _cancelled) and _raw_rw is not None:
+            try:
+                _tail_chunk = _raw_rw.flush_chunk(model)
+                if _tail_chunk:
+                    if _lgfeed is not None:
+                        try:
+                            _tdelta = ((_tail_chunk.get('choices') or [{}])[0] or {}).get('delta') or {}
+                            _tc = _tdelta.get('content')
+                            if _tc:
+                                _tdelta['content'] = _lgfeed(_tc)
+                        except Exception as e:
+                            logging.error(f"leak guard stream flush failed: {e}")
+                    if _tool_rw is not None:
+                        for _c in _tool_rw.feed_chunk(_tail_chunk):
+                            await chunk_queue.put(('data', _c))
+                    else:
+                        await chunk_queue.put(('data', _tail_chunk))
+            except Exception as e:
+                logging.error(f"raw mode stream flush failed: {e}")
+
+        # 双向翻译层：把缓冲的动作 JSON 解析成标准 tool_calls chunk 补发出去。
+        if (not _cancelled) and _tool_rw is not None:
+            try:
+                for _c in _tool_rw.flush_chunks():
+                    await chunk_queue.put(('data', _c))
+            except Exception as e:
+                logging.error(f"tool translate stream flush failed: {e}")
+
+        # 收尾通知：被打断时告知消费端「停了」，避免 SSE 侧一直空等 ping 超时。
+        # 不发送 [DONE]——由各协议端点自己决定收尾形态（OpenAI 正常补 DONE，
+        # Anthropic/Gemini 用各自的事件结束）。
+        if _cancelled:
+            await chunk_queue.put(('cancelled', None))
+            if _on_cancel is not None:
+                # 打断回调（playground 用它把已生成的部分回答落库，避免「停了就丢」）
+                try:
+                    await _on_cancel(output_text)
+                except Exception as e:
+                    logging.error(f"stream cancel callback failed: {e}")
+        else:
+            await chunk_queue.put(('done', None))
 
         # 计算输出费用并原子扣费（输出已产生，必须扣）
         output_cost = _calculate_cost(output_text, model, 'output')
@@ -487,13 +665,10 @@ class UserTaskManager:
         # 余额预警（低于阈值 -> 站内通知 + 邮件，冷却期去重；内部自吞异常）
         await balance_alert.maybe_alert(apikey_obj.owner, new_balence)
 
-        # 检查是否超支
+        # 结算一律照扣，余额允许为负（拦截只发生在预扣费阶段）
         if new_balence < 0:
-            overdraft_amount = abs(new_balence)
-            if overdraft_amount > MAX_OVERDRAFT:
-                logging.warning(f"User {apikey_obj.owner} stream exceeded overdraft limit: used {total_cost}, new balence {new_balence}, overdraft {overdraft_amount}, limit {MAX_OVERDRAFT}")
-            else:
-                logging.info(f"User {apikey_obj.owner} stream minor overdraft: used {total_cost}, balence {balence}, new balence {new_balence}, overdraft {overdraft_amount}")
+            logging.info(f"User {apikey_obj.owner} stream overdrawn: used {total_cost}, "
+                         f"new balence {new_balence}, overdraft {abs(new_balence)}")
         else:
             logging.info(f"User {apikey_obj.owner} stream used model {model}, cost {total_cost}, new balence {new_balence}")
 
@@ -589,7 +764,7 @@ class UserTaskManager:
         success, balence, msg = await asyncio.to_thread(
             _atomic_pre_deduct_balence, apikey_obj.owner, input_cost)
         if not success:
-            raise ValueError(f"Insufficient balence: {msg}")
+            raise InsufficientBalanceError(f"Insufficient balance: {msg}")
 
         # ---- 逐候选故障转移 ----
         response = None

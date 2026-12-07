@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Dashboard - Cloud LLM API 代理</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    <link rel="stylesheet" href="/static/fonts/fonts.css">
+    <link rel="stylesheet" href="/static/vendor/bootstrap-icons/bootstrap-icons.css">
     <script src="/static/vendor/chart.umd.min.js"></script>
     <script nonce="{{ csp_nonce }}">
     // Chart.js 本地加载失败时降级到 CDN（异步，图表函数已做防御性处理）
@@ -63,17 +63,18 @@
         .logo {
             width: 36px;
             height: 36px;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: transparent;
             border-radius: 10px;
             display: flex;
             align-items: center;
             justify-content: center;
+            overflow: hidden;
         }
 
-        .logo svg {
-            width: 20px;
-            height: 20px;
-            color: white;
+        .logo img {
+            width: 100%;
+            height: 100%;
+            display: block;
         }
 
         .logo-text {
@@ -1107,9 +1108,7 @@
     <nav class="navbar">
         <div class="navbar-left">
             <div class="logo">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
+                <img src="/static/logo.svg" alt="APIProxy" width="36" height="36">
             </div>
             <span class="logo-text">Cloud LLM API 代理</span>
         </div>
@@ -1331,7 +1330,7 @@
                             </div>
                         </div>
                         <div class="stat-value" id="usageCost">¥0.00</div>
-                        <div class="stat-label">本月消费</div>
+                        <div class="stat-label" id="usageCostLabel">近 7 天消费</div>
                     </div>
                     <div class="stat-card">
                         <div class="stat-header">
@@ -1340,7 +1339,7 @@
                             </div>
                         </div>
                         <div class="stat-value" id="usageInputTokens">0</div>
-                        <div class="stat-label">输入 Token</div>
+                        <div class="stat-label" id="usageInputLabel">输入 Token</div>
                     </div>
                     <div class="stat-card">
                         <div class="stat-header">
@@ -1349,7 +1348,7 @@
                             </div>
                         </div>
                         <div class="stat-value" id="usageOutputTokens">0</div>
-                        <div class="stat-label">输出 Token</div>
+                        <div class="stat-label" id="usageOutputLabel">输出 Token</div>
                     </div>
                     <div class="stat-card">
                         <div class="stat-header">
@@ -1463,11 +1462,12 @@
                                 <th>状态</th>
                                 <th>处理时间</th>
                                 <th>备注</th>
+                                <th>操作</th>
                             </tr>
                         </thead>
                         <tbody id="rechargeHistory">
                             <tr>
-                                <td colspan="5" style="text-align: center; color: #999; padding: 40px;">
+                                <td colspan="6" style="text-align: center; color: #999; padding: 40px;">
                                     暂无充值记录
                                 </td>
                             </tr>
@@ -1898,16 +1898,18 @@
                             if (_isAdmin) {
                                 const ar = document.createElement('div'); ar.className = 'sched-add-row';
                                 ar.innerHTML = '<span style="font-size:12px;color:#888">+ 时段：</span>'
-                                    + '<input class="sched-time" type="text" placeholder="HH:MM:SS" data-field="start" />'
+                                    + '<input class="sched-time" type="time" step="1" data-apx-skip data-field="start" />'
                                     + '<span style="font-size:11px;color:#aaa">~</span>'
-                                    + '<input class="sched-time" type="text" placeholder="HH:MM:SS" data-field="end" />'
+                                    + '<input class="sched-time" type="time" step="1" data-apx-skip data-field="end" />'
                                     + '<input type="number" placeholder="输入价" data-field="input" step="0.01" />'
                                     + '<input type="number" placeholder="输出价" data-field="output" step="0.01" />';
                                 const ab = document.createElement('button'); ab.className = 'sched-add-btn'; ab.textContent = '添加';
                                 ab.onclick = () => {
                                     const inputs = ar.querySelectorAll('input');
                                     const obj = {};
-                                    inputs.forEach(inp => { obj[inp.dataset.field] = inp.value; });
+                                    // 原生 time 控件可能只给 HH:MM，后端时段规则统一按 HH:MM:SS 存
+                                    const normT = v => /^\d{1,2}:\d{2}$/.test(v || '') ? v.padStart(5, '0') + ':00' : v;
+                                    inputs.forEach(inp => { obj[inp.dataset.field] = inp.type === 'time' ? normT(inp.value) : inp.value; });
                                     addSchedule(row.model, obj.start, obj.end, obj.input, obj.output);
                                 };
                                 ar.appendChild(ab);
@@ -1986,6 +1988,31 @@
             .modal-field { margin-bottom:12px; }
             .modal-field label { display:block; font-size:13px; margin-bottom:4px; color:#444; }
             .modal-field input { width:100%; padding:8px 10px; border:1px solid #d8dce6; border-radius:8px; font-size:13px; box-sizing:border-box; }
+            /* 信息量大的表单：宽幅两列 + 分区 + 主体滚动（窄屏自动回退单列） */
+            .up-modal { box-sizing:border-box; width:min(940px,94vw); max-width:min(940px,94vw); padding:24px 28px; display:flex; flex-direction:column; max-height:90vh; }
+            .up-modal .modal-header { flex:0 0 auto; margin-bottom:18px; }
+            .up-modal .modal-body { flex:1 1 auto; min-height:0; overflow-y:auto; margin-bottom:18px; padding-right:6px; }
+            .up-modal .modal-footer { flex:0 0 auto; }
+            .up-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 20px; }
+            .up-grid .up-wide { grid-column:1 / -1; }
+            .up-group-title { grid-column:1 / -1; font-size:13px; font-weight:700; color:#667eea; border-bottom:1px solid #eef0f4; padding-bottom:6px; margin-top:2px; }
+            .up-hint { font-size:12px; color:#6b7280; margin-top:6px; line-height:1.6; }
+            .up-textarea { width:100%; min-height:56px; padding:8px 10px; border:1px solid #d8dce6; border-radius:8px; font-size:13px; box-sizing:border-box; resize:vertical; }
+            .up-select { padding:6px 10px; border:1px solid #d8dce6; border-radius:8px; font-size:13px; background:#fff; }
+            .up-check { display:flex; align-items:center; gap:7px; font-size:13px; cursor:pointer; }
+            .up-check input { width:auto; }
+            .mc-row { display:flex; gap:6px; align-items:center; margin-bottom:6px; flex-wrap:wrap; }
+            .mc-name { flex:1; min-width:120px; padding:6px 8px; border:1px solid #d8dce6; border-radius:6px; font-size:13px; }
+            .mc-effs { display:flex; gap:4px; flex-wrap:wrap; align-items:center; }
+            .mc-effs-off { display:none; }
+            .mc-lbl { font-size:12px; }
+            .mc-lab { font-size:12.5px; color:#374151; }
+            html[data-theme="dark"] .up-group-title { color:#a5b4fc !important; border-bottom-color:#232d42 !important; }
+            html[data-theme="dark"] .up-hint { color:#9aa5b8 !important; }
+            html[data-theme="dark"] .up-select { background:#0d1320 !important; color:#e6ebf4 !important; border-color:#2a3650 !important; }
+            html[data-theme="dark"] .mc-name { background:#0d1320 !important; color:#e6ebf4 !important; border-color:#2a3650 !important; }
+            html[data-theme="dark"] .mc-lab { color:#9aa5b8 !important; }
+            @media (max-width:720px) { .up-grid { grid-template-columns:1fr; } }
         </style>
         <script nonce="{{ csp_nonce }}">
             let _upCache = {};
@@ -2007,8 +2034,10 @@
                         d.className = 'up-row';
                         const status = u.enabled ? '<span class="badge-on">启用</span>' : '<span class="badge-off">禁用</span>';
                         const dm = (u.disabled_models && u.disabled_models.length) ? u.disabled_models.join(', ') : '无';
+                        const rawTag = u.raw_mode ? ' <span class="badge-on" style="margin-left:6px;background:#eef2ff;color:#4f46e5;">原始模式</span>' : '';
+                        const toolTag = u.tool_calls === false ? ' <span class="badge-on" style="margin-left:6px;background:#ecfdf5;color:#047857;">工具翻译</span>' : '';
                         d.innerHTML =
-                            '<div><b>' + esc(u.name) + '</b></div>' +
+                            '<div><b>' + esc(u.name) + '</b>' + rawTag + toolTag + '</div>' +
                             '<div class="up-key">' + esc(u.base_url) + '</div>' +
                             '<div class="up-key"><span id="upk-' + esc(u.name) + '">' + esc(u.api_key_masked) + '</span> <i class="bi bi-eye" style="cursor:pointer" data-action="toggleUpstreamKey" data-args="' + esc(u.name) + '" title="显示/隐藏"></i>' + (u.api_keys && u.api_keys.length ? ' <span style="color:#6366f1; font-size:12px;">+' + u.api_keys.length + ' 备用</span>' : '') + '</div>' +
                             '<div>' + (u.priority != null ? u.priority : '') + '</div>' +
@@ -2025,21 +2054,47 @@
             }
             function openUpstreamModal(name) {
                 const u = name ? (_upCache[name] || {}) : {};
-                // 注意：CSP 含 nonce 时 'unsafe-inline' 被忽略，运行时插入的 style="..." 内联属性会被整体丢弃，
-                // 必须插入后再用 CSSOM（el.style.xxx = ...）设置样式，否则弹窗永远 display:none。
+                // 弹窗容器默认 display:none（CSS），这里用 CSSOM 打开。
+                // CSP 已拆分为 style-src-elem(nonce) + style-src-attr('unsafe-inline')：
+                // 内联 style 属性可正常生效，仅 <style> 元素需要 nonce。
                 const html =
                     '<div class="modal-overlay" id="upModal">' +
-                    '<div class="modal">' +
+                    '<div class="modal up-modal">' +
                     '<div class="modal-header"><h3 class="modal-title">' + (name ? '编辑上游' : '新增上游') + '</h3>' +
                     '<button class="modal-close" data-action="closeUpstreamModal"><i class="bi bi-x-lg"></i></button></div>' +
-                    '<div class="modal-body">' +
+                    '<div class="modal-body up-grid">' +
+                    '<div class="up-group-title">基础信息</div>' +
+                    '<div class="modal-field"><label>厂商模板（可选，自动填充名称/地址）</label><select id="up-preset" class="up-select"><option value="">— 自定义 —</option></select><div id="up-preset-hint" class="up-hint"></div></div>' +
                     '<div class="modal-field"><label>名称（唯一）</label><input id="up-name" value="' + esc(u.name || '') + '" ' + (name ? 'readonly' : '') + '></div>' +
                     '<div class="modal-field"><label>Base URL</label><input id="up-base" value="' + esc(u.base_url || '') + '"></div>' +
+                    '<div class="up-group-title">密钥与调度</div>' +
                     '<div class="modal-field"><label>API Key' + (name ? '（留空不修改）' : '') + '</label><input id="up-key" type="password" placeholder="' + (name ? '留空则不修改' : '') + '" value=""></div>' +
-                    '<div class="modal-field"><label>备用 Key 池（逗号分隔，可多把轮换；留空不修改，填空串清空）</label><textarea id="up-keys" rows="2" style="width:100%; padding:8px 10px; border:1px solid #d8dce6; border-radius:8px; font-size:13px; box-sizing:border-box;">' + esc((u.api_keys || []).join(', ')) + '</textarea></div>' +
+                    '<div class="modal-field"><label>备用 Key 池（逗号分隔，可多把轮换；留空不修改，填空串清空）</label><textarea id="up-keys" rows="2" class="up-textarea">' + esc((u.api_keys || []).join(', ')) + '</textarea></div>' +
                     '<div class="modal-field"><label>优先级（数字越小越优先）</label><input id="up-prio" type="number" value="' + (u.priority != null ? u.priority : 100) + '"></div>' +
                     '<div class="modal-field"><label>禁用模型（逗号分隔）</label><input id="up-dm" value="' + esc((u.disabled_models || []).join(', ')) + '"></div>' +
-                    '<div class="modal-field"><label><input type="checkbox" id="up-enabled" ' + (u.enabled === false ? '' : 'checked') + '> 启用</label></div>' +
+                    '<div class="up-group-title">模型能力（按模型配置模态 / 思考）</div>' +
+                    '<div class="modal-field up-wide"><div id="up-mc-list"></div><button type="button" class="btn btn-secondary btn-sm" data-action="addMcRow">+ 添加模型</button></div>' +
+                    '<div class="up-group-title">协议兼容</div>' +
+                    '<div class="modal-field up-wide"><label class="up-check"><input type="checkbox" id="up-raw-mode" ' + (u.raw_mode ? 'checked' : '') + '> 原始模式（改写原始数据）</label>' +
+                    '<div class="up-hint">' +
+                    '勾选后：该上游返回的是未经处理的原始文本，思考内容与回答混在正文里，形如 <code>&lt;think&gt;思考&lt;/think&gt;回答</code>。' +
+                    '网关会在返回前把思考拆到标准字段 <code>reasoning_content</code>，正文只留回答。' +
+                    '若上游本身已按标准返回（思考走独立字段），请勿勾选。' +
+                    '</div></div>' +
+                    '<div class="modal-field up-wide"><label class="up-check"><input type="checkbox" id="up-no-fc" ' + (u.tool_calls === false ? 'checked' : '') + '> 不支持 Function Calling（启用工具调用翻译）</label>' +
+                    '<div class="up-hint">' +
+                    '勾选后：把请求里的工具定义与约束写成结构化工具提示词发给模型，模型按约定输出结构化动作 JSON，网关再翻译回标准的 <code>tool_calls</code>。' +
+                    '适用于不认识 <code>tools</code> / <code>role=tool</code> 的上游。支持原生函数调用时请勿勾选。' +
+                    '</div>' +
+                    '<div class="up-hint">工具提示词位置 ' +
+                    '<select id="up-tool-placement" class="up-select">' +
+                    ['system', 'user', 'both'].map(function (v) {
+                        var labels = { system: '系统提示词', user: '用户提示词', both: '两者' };
+                        var cur = u.tool_prompt_placement || 'system';
+                        return '<option value="' + v + '"' + (cur === v ? ' selected' : '') + '>' + labels[v] + '</option>';
+                    }).join('') +
+                    '</select></div></div>' +
+                    '<div class="modal-field up-wide"><label class="up-check"><input type="checkbox" id="up-enabled" ' + (u.enabled === false ? '' : 'checked') + '> 启用</label></div>' +
                     '</div>' +
                     '<div class="modal-footer"><button class="btn btn-secondary" data-action="closeUpstreamModal">取消</button>' +
                     '<button class="btn btn-primary" data-action="saveUpstream" data-args="' + (name ? esc(name) : '') + '">保存</button></div>' +
@@ -2051,9 +2106,92 @@
                     m.style.display = 'flex';
                     m.style.alignItems = 'center';
                     m.style.justifyContent = 'center';
-                    const box = m.querySelector('.modal');
-                    if (box) box.style.width = '520px';
                 }
+                initPresetSelect();
+                initModelConfigRows(u.model_configs || {});
+            }
+            let _presetsCache = null;
+            async function loadUpstreamPresets() {
+                if (_presetsCache) return _presetsCache;
+                try {
+                    const r = await fetch('/api/admin/upstream-presets');
+                    const j = await r.json();
+                    _presetsCache = j.presets || [];
+                } catch (e) { _presetsCache = []; }
+                return _presetsCache;
+            }
+            async function initPresetSelect() {
+                const sel = document.getElementById('up-preset');
+                if (!sel) return;
+                const presets = await loadUpstreamPresets();
+                presets.forEach(p => {
+                    const o = document.createElement('option');
+                    o.value = p.key;
+                    o.textContent = p.label;
+                    sel.appendChild(o);
+                });
+                sel.addEventListener('change', function () { applyUpstreamPreset(sel.value); });
+            }
+            function applyUpstreamPreset(key) {
+                const hint = document.getElementById('up-preset-hint');
+                if (!key) { if (hint) hint.textContent = ''; return; }
+                const p = (_presetsCache || []).find(x => x.key === key);
+                if (!p) return;
+                const nameEl = document.getElementById('up-name');
+                const baseEl = document.getElementById('up-base');
+                if (nameEl && !nameEl.value.trim()) nameEl.value = p.key;
+                if (baseEl) baseEl.value = p.base_url || '';
+                if (hint) {
+                    hint.textContent = (p.docs ? '文档：' + p.docs : '') + '　保存后自动拉取该厂商模型列表';
+                }
+            }
+            function mcRowHtml(cfg) {
+                cfg = cfg || {};
+                var mods = cfg.modalities || ['text'];
+                var chk = function (v) { return mods.indexOf(v) >= 0 ? ' checked' : ''; };
+                var efforts = cfg.thinking_efforts || [];
+                var EFF = { low: '低', medium: '中', high: '高', ultra: '超高', extreme: '极致' };
+                return '<div class="mc-row">' +
+                    '<input class="mc-name" placeholder="模型名" value="' + esc(cfg.name || '') + '">' +
+                    '<label class="mc-lbl"><input type="checkbox" class="mc-mod" value="text"' + chk('text') + '> 文本</label>' +
+                    '<label class="mc-lbl"><input type="checkbox" class="mc-mod" value="image"' + chk('image') + '> 图片</label>' +
+                    '<label class="mc-lbl"><input type="checkbox" class="mc-mod" value="audio"' + chk('audio') + '> 音频</label>' +
+                    '<label class="mc-lbl"><input type="checkbox" class="mc-mod" value="video"' + chk('video') + '> 视频</label>' +
+                    '<label class="mc-lbl"><input type="checkbox" class="mc-mod" value="file"' + chk('file') + '> 文件</label>' +
+                    '<label class="mc-lbl"><input type="checkbox" class="mc-think"' + (cfg.thinking ? ' checked' : '') + '> 思考</label>' +
+                    '<span class="mc-effs' + (cfg.thinking ? '' : ' mc-effs-off') + '">' +
+                    ['low', 'medium', 'high', 'ultra', 'extreme'].map(function (v) {
+                        return '<label class="mc-lbl"><input type="checkbox" class="mc-eff" value="' + v + '"' +
+                            (efforts.indexOf(v) >= 0 ? ' checked' : '') + '> ' + EFF[v] + '</label>';
+                    }).join('') +
+                    '</span>' +
+                    '<button type="button" class="icon-btn danger" data-action="removeMcRow" data-arg-this>删</button>' +
+                    '</div>';
+            }
+            function addMcRow() {
+                var box = document.getElementById('up-mc-list');
+                if (box) box.insertAdjacentHTML('beforeend', mcRowHtml({}));
+            }
+            function removeMcRow(el) {
+                var row = (el && el.closest) ? el.closest('.mc-row') : null;
+                if (row) row.remove();
+            }
+            function initModelConfigRows(mc) {
+                var box = document.getElementById('up-mc-list');
+                if (!box) return;
+                box.innerHTML = '';
+                Object.keys(mc || {}).forEach(function (name) {
+                    var cfg = Object.assign({ name: name }, mc[name] || {});
+                    box.insertAdjacentHTML('beforeend', mcRowHtml(cfg));
+                });
+                // 勾选/取消「思考」时联动显示强度多选框
+                box.addEventListener('change', function (e) {
+                    if (e.target && e.target.classList.contains('mc-think')) {
+                        var row = e.target.closest('.mc-row');
+                        var effs = row && row.querySelector('.mc-effs');
+                        if (effs) effs.classList.toggle('mc-effs-off', !e.target.checked);
+                    }
+                });
             }
             function closeUpstreamModal() { const m = document.getElementById('upModal'); if (m) m.remove(); }
             async function saveUpstream(origName) {
@@ -2064,8 +2202,30 @@
                 const prio = parseInt(document.getElementById('up-prio').value || '100', 10);
                 const dm = document.getElementById('up-dm').value;
                 const enabled = document.getElementById('up-enabled').checked;
+                const rawModeEl = document.getElementById('up-raw-mode');
+                const noFcEl = document.getElementById('up-no-fc');
+                const placeEl = document.getElementById('up-tool-placement');
                 if (!name || !base) { alert('名称和 Base URL 必填'); return; }
-                const payload = { name, base_url: base, priority: prio, enabled, disabled_models: dm, api_keys: keys };
+                const mc = {};
+                const prevMc = (origName && _upCache[origName] && _upCache[origName].model_configs) || {};
+                document.querySelectorAll('#up-mc-list .mc-row').forEach(function (row) {
+                    const mn = row.querySelector('.mc-name').value.trim();
+                    if (!mn) return;
+                    const mods = Array.from(row.querySelectorAll('.mc-mod:checked')).map(function (x) { return x.value; });
+                    const thinking = row.querySelector('.mc-think').checked;
+                    const efforts = Array.from(row.querySelectorAll('.mc-eff:checked')).map(function (x) { return x.value; });
+                    const one = { modalities: mods.length ? mods : ['text'], thinking: thinking, thinking_efforts: thinking ? efforts : [] };
+                    // 保留按模型配置的翻译层字段（表单未暴露，避免编辑时被无声抹掉）
+                    const old = prevMc[mn] || {};
+                    if (old.tool_calls === false) one.tool_calls = false;
+                    if (old.tool_prompt_placement) one.tool_prompt_placement = old.tool_prompt_placement;
+                    if (old.tool_translate != null) one.tool_translate = old.tool_translate;
+                    mc[mn] = one;
+                });
+                const payload = { name, base_url: base, priority: prio, enabled, disabled_models: dm, api_keys: keys, model_configs: mc };
+                if (rawModeEl) payload.raw_mode = rawModeEl.checked;
+                if (noFcEl) payload.tool_calls = !noFcEl.checked;
+                if (placeEl) payload.tool_prompt_placement = placeEl.value;
                 if (key) payload.api_key = key;
                 try {
                     let r;
@@ -2539,7 +2699,7 @@
                 if (requests.length === 0) {
                     tbody.innerHTML = `
                         <tr>
-                            <td colspan="5" style="text-align: center; color: #999; padding: 40px;">
+                            <td colspan="6" style="text-align: center; color: #999; padding: 40px;">
                                 暂无充值记录
                             </td>
                         </tr>
@@ -2558,12 +2718,36 @@
                         </td>
                         <td>${req.processed_at ? formatDate(req.processed_at) : '-'}</td>
                         <td>${req.pay_channel ? '[' + esc(payChannelLabel(req.pay_channel)) + '] ' : ''}${esc(req.admin_remark) || '-'}</td>
+                        <td>${(req.status === 'pending' || req.status === 'failed') && req.pay_channel && req.request_id
+                            ? '<button class="recheck-pay" data-rid="' + esc(req.request_id) + '" style="padding:4px 10px;font-size:12px;border:1px solid #ddd;border-radius:6px;background:#fff;cursor:pointer;">查单</button>'
+                            : '-'}</td>
                     </tr>
                 `).join('');
                 
             } catch (e) {
                 console.error('加载充值记录失败:', e);
             }
+        }
+
+        // 查单兜底：支付回调丢失时，由用户主动触发向网关查单并补入账
+        const rechargeHistoryEl = document.getElementById('rechargeHistory');
+        if (rechargeHistoryEl) {
+            rechargeHistoryEl.addEventListener('click', async (ev) => {
+                const btn = ev.target.closest('.recheck-pay');
+                if (!btn) return;
+                btn.disabled = true;
+                try {
+                    const res = await fetch('/api/recharge/status/' + encodeURIComponent(btn.dataset.rid));
+                    const d = await res.json().catch(() => ({}));
+                    if (!res.ok) { alert(d.error || '查单失败'); return; }
+                    loadRechargeHistory();
+                    alert(d.status === 'approved' ? '已确认到账' : '支付尚未完成，请稍后再试');
+                } catch (e) {
+                    alert('查单失败');
+                } finally {
+                    btn.disabled = false;
+                }
+            });
         }
 
         // 状态文本
@@ -2805,7 +2989,7 @@
             });
         }
 
-        // 设置超支限额
+        // 设置超支限额：余额之外最多还能多用多少（0 = 不允许透支，与预扣费判定无关）
         function setOverdraft(uid, username, currentOverdraft) {
             const amount = prompt(`请输入用户「${username}」的超支限额（元，0 表示关闭）：`, String(currentOverdraft || 0));
             if (amount === null) return;
@@ -3494,6 +3678,19 @@
                 document.getElementById('usageInputTokens').textContent = (t.input_tokens || 0).toLocaleString();
                 document.getElementById('usageOutputTokens').textContent = (t.output_tokens || 0).toLocaleString();
                 document.getElementById('usageRequests').textContent = (t.requests || 0).toLocaleString();
+                // 消费卡片是「选定区间」而非自然月，标签跟随天数走
+                const _costLbl = document.getElementById('usageCostLabel');
+                if (_costLbl) _costLbl.textContent = '近 ' + days + ' 天消费';
+                // token 卡片：real_* 为上游实测，缺失的请求按字符数估算（口径混用要说明）
+                const _measured = Number(t.measured_requests || 0), _reqs = Number(t.requests || 0);
+                const _estCnt = Math.max(0, _reqs - _measured);
+                const _tokTip = _estCnt > 0
+                    ? `${_measured} 条为上游实测 token，${_estCnt} 条按字符数估算`
+                    : '全部为上游实测 token';
+                ['usageInputLabel', 'usageOutputLabel'].forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el) el.title = _tokTip;
+                });
                 const labels = (d.daily && d.daily.dates || []).map(x => { const p = x.split('-'); return `${p[1]}-${p[2]}`; });
                 const md = d.models_daily;
                 if (md && md.models && md.models.length) {

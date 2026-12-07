@@ -63,7 +63,8 @@ async def register():
             # 验证验证码
             try:
                 from ..email_utils import verify_code
-                success, msg = verify_code(email, code)
+                # 限定 type=register：注册码不得用于密码重置，反之亦然
+                success, msg = verify_code(email, code, expected_type='register')
                 if not success:
                     return jsonify({'error': msg}), 400
             except ImportError:

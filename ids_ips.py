@@ -98,6 +98,9 @@ BODY_EXEMPT_PREFIXES = (
     '/v1/responses', '/v1/models', '/api/models', '/api/posts', '/api/transfer',
     '/api/friend', '/api/social', '/api/recharge', '/api/admin/', '/api/debug-console',
     '/api/console',
+    # 对话页：用户消息常含代码块（SVG / JS / 模板语法），正文不应做
+    # RCE / SSTI 签名扫描（与 /api/chat、/v1/chat/completions 同等对待）。
+    '/api/playground',
 )
 
 # 认证类端点（用于暴破检测）

@@ -41,6 +41,23 @@ routing:
 # 用户实际语言解析优先级：?lang= > cookie(apx_locale) > session > Accept-Language > 本默认值。
 DEFAULT_LOCALE: "zh-CN"
 
+# 联网搜索后端（tools/websearch.py）：duckduckgo / serpapi / brave
+# 后两者需要 WEBSEARCH_API_KEY。也可在系统设置页「网关策略」里热改，无需重启。
+WEBSEARCH_BACKEND: "duckduckgo"
+
+# ----------------------------------------------------------------------------
+# 挂载点（服务被部署在域名的子路径下时使用）
+# ----------------------------------------------------------------------------
+# 被反向代理挂在非域名根地址时（例如 https://example.com/apiproxy/），把子路径填进来：
+# 写 "apiproxy"、"/apiproxy"、"/apiproxy/" 都可以，会规范化为 "/apiproxy"。
+# 不填 / 填 "/" = 挂在域名根（默认，行为与以前完全一致）。
+# 也可用环境变量 APIPROXY_MOUNT_PATH 注入（容器部署更方便）。
+#
+# 启用后，站内路由、静态资源、页面跳转、OAuth 授权页会自动带上该前缀，
+# 反向代理【不需要】再改写任何出站内容，只需把 /apiproxy/* 原样转发到本服务即可。
+# 注意：启用后必须经 https://example.com/apiproxy/ 访问，直接请求根路径会返回 404。
+MOUNT_PATH: ""
+
 # ----------------------------------------------------------------------------
 # 上游（多上游 API Key；优先级 priority 越小越优先；vision: true 声明支持图片/音频输入）
 # ----------------------------------------------------------------------------
@@ -174,7 +191,14 @@ SMTP_FROM: "APIProxy <you@163.com>"
 SESSION_SECRET: ""
 TOKEN_SECRET: ""
 OAUTH_JWT_SECRET: ""
-OAUTH_REGISTRATION_OPEN: true
+# 动态客户端注册端点（/oauth/register）默认关闭。即便开启也强制要求登录，
+# 并受每人应用数上限约束 —— 匿名注册会让任意访客无限往 oauth_clients 写行，别给公网开放。
+# 注册应用请走站内「我的应用」（需登录）。
+# 以下 4 项同时可在「系统设置 → 注册式 OAuth」里热改，WebUI 保存值优先于本文件。
+OAUTH_REGISTRATION_OPEN: false
+OAUTH_GRANT_TTL_DAYS: 7
+OAUTH_LOGO_MAX_KB: 256
+OAUTH_MAX_APPS_PER_USER: 20
 
 # ----------------------------------------------------------------------------
 # Debug Console / Console 运维控制台
@@ -189,6 +213,8 @@ CONSOLE_MAX_TIER: 2              # 主密钥最高权限 admin（0=info 1=op 2=a
 #   留空 METRICS_TOKEN：仅放行回环与私网（本机 Prometheus / 容器内网）；
 #   设置后必须带 Authorization: Bearer <token>（或 ?token=），公网抓取一律拒绝。
 # ----------------------------------------------------------------------------
+# METRICS_ALLOW_PRIVATE、HEALTH_DETAIL_INTERNAL_ONLY、DEFAULT_LOCALE、WEBSEARCH_BACKEND
+# 这 4 项也可在「系统设置 → 网关策略」里热改，WebUI 保存值优先于本文件。
 METRICS_TOKEN: ""
 METRICS_ALLOW_PRIVATE: true
 
@@ -262,6 +288,20 @@ pricing:
   default:
     input: 2
     output: 4
+
+  # 按输入长度分档计价（可选）。给某个模型配置 length_tiers 后，输入单价会按
+  # 输入长度落入的档位乘以 input_multiplier；输出价不受影响。不配置则完全不改行为。
+  # 长度口径统一为输入 Token 数：字符计费路径按 1 token≈3 字符估算，
+  # 真实 token 对账路径用上游实测的 prompt_tokens。两档口径一致。
+  # 档位须按 max_input 升序；max_input: null 表示"以上全部"（兜底档，放最后）。
+  # models:
+  #   deepseek:
+  #     input: 2          # 基础输入价（元/百万）
+  #     output: 4
+  #     length_tiers:
+  #       - {max_input: 4000,  input_multiplier: 1.0}    # ≤4000 不加价
+  #       - {max_input: 32000, input_multiplier: 1.5}    # 4001~32000 输入价 ×1.5
+  #       - {max_input: null,  input_multiplier: 2.0}    # >32000 输入价 ×2（长上下文溢价）
 
   # 多媒体端点计价（¥；images / audio 路由专用，不走按字符计价）
   media:
@@ -349,6 +389,35 @@ balance_alert:
   email: true           # 是否同时发邮件（需配置 SMTP）
 
 # ----------------------------------------------------------------------------
+# 地域限制：按国家/地区（ISO 3166-1 alpha-2）做黑名单 / 白名单
+# 国家来源：Cloudflare 的 CF-IPCountry（仅 Cloudflare 链路采信，防伪造头）；
+#          未接入 Cloudflare 时可用 geoip_db_path 指定本地 MaxMind GeoLite2 库。
+# 豁免：静态资源、健康检查、内部端点、/api/console/*、回环/私网来源。
+# 也可在「管理后台 → 系统设置 → 地域限制」里热改（WebUI 保存值优先于本文件）。
+# ----------------------------------------------------------------------------
+geo_restriction:
+  enabled: false          # 默认关闭；开启后按下面规则拦截
+  mode: "blacklist"       # blacklist = 名单内拒绝 | whitelist = 仅名单内放行
+  countries: []           # ISO 3166-1 国家，例：["KP", "IR"] 或 "KP,IR"
+  regions: []             # ISO 3166-2 省/州，例：["CN-ZJ", "US-CA"]；支持通配符 "US-*"
+  cities: []              # 城市名（英文，大小写不敏感），例：["Hangzhou"]；支持 "San*" / "*zhou"
+  unknown: "allow"        # 拿不到国家代码时：allow 放行 | block 拒绝
+  # 三级规则是「或」关系：命中任意一条即算命中。
+
+# 地域在线查询：本地（Cloudflare 头 / MaxMind）拿不到国家时，调第三方 IP 库兜底。
+# 注意：会把客户端 IP 发给该服务；默认关闭。结果有缓存，失败/查不到缓存 10 分钟。
+geo_lookup:
+  enabled: false
+  provider: "ip-api"        # ip-api | ipapi | ipwho | ipinfo | custom
+  url_template: ""          # 仅 provider=custom 时使用，支持 {ip} 与 {token}
+  token: ""                 # 自定义模板里的 {token}
+  timeout: 1.5              # 单次查询超时（秒）
+  cache_ttl_hours: 24       # 命中结果缓存时长（小时）
+
+# 本地 MaxMind 库路径（.mmdb）。留空 = 不启用，只依赖 Cloudflare 头。
+geoip_db_path: ""
+
+# ----------------------------------------------------------------------------
 # PostgreSQL 定时备份（仅 DB_TYPE=postgres 生效）：pg_dump -> backups/ 目录
 # 恢复：psql "postgresql://user:pass@host:5432/dbname" -f backups/db_backup_XXX.sql
 # ----------------------------------------------------------------------------
@@ -384,6 +453,10 @@ token_billing:
 # 与支付完成跳转 return_url（必须公网可达，经 Cloudflare 隧道域名即可）。
 # 每个渠道用 enabled 独立开关；必填项缺失时该渠道自动视为不可用（不报错）。
 # 每个渠道也可用 notify_url / return_url 显式覆盖自动拼装值。
+#
+# 本段也可在管理后台「系统设置 → 在线支付」里热改（无需重启）：
+# 全局开关 / 回调基址 / 各渠道参数与密钥均可 WebUI 配置；密钥字段只写不读
+# （回显 ******，保存留空或 ****** = 不修改），WebUI 保存值优先于本文件。
 # ----------------------------------------------------------------------------
 payments:
   enabled: true

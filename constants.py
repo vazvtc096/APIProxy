@@ -34,5 +34,7 @@ UNEXCEPT_MODEL: Dict[Literal["input", "output"], float] = token_price_config.get
 
 
 # ========== 超支配置 ==========
-# 允许用户最多超支多少元（因为实际 token 以模型返回为准，可能超出预估）
-MAX_OVERDRAFT = 0.01  # 最多允许超支 0.01 元
+# 每用户的超支额度实际取 users.max_overdraft（需 allow_overdraft 开启），
+# 语义 = 余额之外最多还能多用多少；预扣费按「余额 + 额度」判定是否放行。
+# 该常量仅为兼容 core 门面与插件引用保留。
+MAX_OVERDRAFT = 0.01  # 历史默认值（运行时以用户表字段为准）

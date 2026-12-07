@@ -501,8 +501,23 @@ def register_routes(app):
             return jsonify({'error': 'Not found', 'code': 'not_found'}), 404
         blob = request.args.get('g', '')
         if not blob:
-            # 页面 approved 态的直接跳转：重新走 SSE 拿 grant
-            return redirect('/ip-audit')
+            # render_page 的 approved 态会跳到这里（?re=1）。绝不能裸 redirect 回
+            # /ip-audit——那会重新渲染 approved 页、再次跳回本路由，形成无限 302
+            # 把浏览器卡死。正确做法：按当前 IP 找到已批准记录，现场重封 grant，
+            # 再走下面的换取流程（SSE 断线重连/用户刷新页面也靠这条兜底）。
+            from urllib.parse import quote
+            rec = _records.get(_ip_index.get(_norm_ip(_client_ip()), ''))
+            if rec and rec['status'] == _STATUS_APPROVED and rec.get('token_hash'):
+                token = _token_plain.get(rec['access_id'])
+                if token:
+                    return redirect('/ip-audit/grant?g=' + quote(seal_token(token)))
+            # 无可用批准记录：给静态提示页 + 手动重试链接，不再自动回跳，杜绝任何循环
+            return Response(
+                '<!doctype html><html lang="en"><meta charset="utf-8">'
+                '<title>Access</title><body style="font-family:monospace;background:#0f1420;'
+                'color:#dfe6f3;padding:32px"><p>No approved access for this IP yet.</p>'
+                '<p>Approval may have expired. <a style="color:#6ee7a0" href="/ip-audit">'
+                'Apply again</a>.</p></body></html>', mimetype='text/html'), 403
         token = unseal_token(blob)
         chk = check_token(token, _client_ip()) if token else {'ok': False}
         if not chk.get('ok'):

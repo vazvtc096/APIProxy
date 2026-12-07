@@ -34,6 +34,18 @@
   .msg.err { background:#fff5f5; border:1px solid #ffc1c1; color:#cf222e; }
   .msg.ok { background:#dafbe1; border:1px solid #a0e7b0; color:#1a7f37; }
   .back { display:inline-block; margin-top:24px; color:#0969da; font-size:14px; text-decoration:none; }
+  .mysubs { background:#fff; border:1px solid #d0d7de; border-radius:12px; padding:18px 22px; margin-bottom:22px; }
+  .mysubs h2 { font-size:15px; font-weight:600; margin-bottom:4px; }
+  .mysubs .pool { font-size:13px; color:#0969da; margin-bottom:12px; }
+  .mysubs .empty { font-size:13px; color:#656d76; }
+  .subrow { display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:10px 0; border-top:1px solid #eee; font-size:13px; }
+  .subrow:first-of-type { border-top:none; }
+  .subrow .sname { font-weight:600; min-width:110px; }
+  .subrow .sinfo { color:#656d76; flex:1; }
+  .subrow .sq { color:#0969da; }
+  .subrow button { padding:5px 12px; font-size:12px; border:1px solid #d0d7de; border-radius:6px; background:#fff; color:#cf222e; cursor:pointer; }
+  .subrow button:hover { background:#fff5f5; }
+  .badge.multi { background:#ddf4ff; color:#0969da; border-color:#b6e3ff; }
 </style>
 </head>
 <body>
@@ -41,56 +53,97 @@
     <div style="margin-bottom:12px;">{% include "_lang_switch.html" %}</div>
     <h1>{{ t('plans.title') }}</h1>
     <div class="sub">{{ t('plans.subtitle') }}<b id="bal">—</b></div>
+    <div class="mysubs" id="mySubs"></div>
     <div class="grid" id="planGrid"></div>
     <div class="msg" id="msg"></div>
     <a class="back" href="/dashboard">{{ t('plans.back') }}</a>
   </div>
 <script nonce="{{ csp_nonce }}">
   const grid = document.getElementById('planGrid');
+  const mySubs = document.getElementById('mySubs');
   const msg = document.getElementById('msg');
   function showMsg(text, kind){ msg.textContent = text; msg.className = 'msg ' + kind; msg.style.display='block'; }
+  function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+  function fmtDate(ts){
+    try { return new Date(Number(ts)*1000).toLocaleDateString(); } catch(e){ return String(ts); }
+  }
   async function load(){
     try {
       const [p, me] = await Promise.all([
         fetch('/api/plans').then(r=>r.json()),
         fetch('/api/my/subscriptions').then(r=>r.json()).catch(()=>({}))
       ]);
-      const activeId = me.active && me.active.plan_id;
-      const bal = (me.active && me.active.balance!==undefined) ? me.active.balance : null;
-      // 余额单独取
+      // 多个套餐可以并存：以「全部生效订阅」为准，而不是只认一条 active
+      const activeSubs = me.active_subscriptions || [];
+      const activeIds = new Set(activeSubs.map(s=>s.plan_id));
+      const pool = me.quota_pool || {count:0, granted:0, used:0, left:0};
       const ui = await fetch('/userinfo').then(r=>r.ok?r.json():null).catch(()=>null);
       document.getElementById('bal').textContent = '¥' + (ui? Number(ui.balence||0).toFixed(2) : '—');
+
+      // ---- 我的订阅：列出全部生效中的订阅 ----
+      let html = '<h2>' + esc(apxT('js.plan_mine')) + '</h2>';
+      if (activeSubs.length) {
+        html += '<div class="pool">' + esc(apxT('js.plan_pool').replace('{n}', activeSubs.length)
+          .replace('{left}', Number(pool.left||0).toFixed(2))
+          .replace('{granted}', Number(pool.granted||0).toFixed(2))) + '</div>';
+        activeSubs.forEach(function(s){
+          html += '<div class="subrow">'
+            + '<span class="sname">' + esc(s.plan_name || s.plan_id) + '</span>'
+            + '<span class="sinfo">' + esc(apxT('js.plan_expires').replace('{date}', fmtDate(s.expires_at))) + '</span>'
+            + '<span class="sq">' + esc(apxT('js.plan_sub_left').replace('{left}', Number(s.quota_left||0).toFixed(2))
+                .replace('{granted}', Number(s.quota_granted||0).toFixed(2))) + '</span>'
+            + '<button data-cancel="' + Number(s.id) + '">' + esc(apxT('js.plan_cancel')) + '</button>'
+            + '</div>';
+        });
+      } else {
+        html += '<div class="empty">' + esc(apxT('js.plan_no_active')) + '</div>';
+      }
+      mySubs.innerHTML = html;
+      mySubs.querySelectorAll('button[data-cancel]').forEach(function(b){
+        b.addEventListener('click', async function(){
+          if (!confirm(apxT('js.plan_cancel_confirm'))) return;
+          b.disabled = true;
+          try {
+            const r = await fetch('/api/my/subscriptions/' + b.dataset.cancel, {method:'DELETE'});
+            if (r.ok) { showMsg(apxT('js.plan_cancel_ok'), 'ok'); load(); }
+            else { const d = await r.json().catch(()=>({})); showMsg(d.error || apxT('js.plan_cancel_fail'), 'err'); b.disabled=false; }
+          } catch(e){ showMsg(apxT('js.network_error'), 'err'); b.disabled=false; }
+        });
+      });
+
+      // ---- 套餐卡片 ----
       grid.innerHTML = '';
       (p.plans||[]).forEach(plan => {
-        const isActive = plan.id === activeId;
+        const isActive = activeIds.has(plan.id);
         const card = document.createElement('div');
         card.className = 'card' + (isActive ? ' active-plan' : '');
-        const feats = (plan.features||[]).map(f=>`<li>${f}</li>`).join('');
+        const feats = (plan.features||[]).map(f=>`<li>${esc(f)}</li>`).join('');
         const quota = Number(plan.quota||0);
-        // 额度权益：优先于余额消耗，故在卡片上明确标出
         const quotaLine = quota > 0
           ? `<div class="pquota">${apxT('js.plan_quota_include').replace('{quota}', quota.toFixed(2))}</div>` : '';
         let usedLine = '';
-        if (isActive && me.active) {
-          const granted = Number(me.active.quota_granted||0);
+        if (isActive) {
+          // 同一套餐可能有多条（不同周期并存），合计显示
+          const mine = activeSubs.filter(s=>s.plan_id===plan.id);
+          const granted = mine.reduce((a,s)=>a+Number(s.quota_granted||0),0);
+          const left = mine.reduce((a,s)=>a+Number(s.quota_left||0),0);
           if (granted > 0) {
-            const used = Number(me.active.quota_used||0);
-            const left = Math.max(0, granted - used);
             const pct = Math.max(0, Math.min(100, (left / granted) * 100));
             usedLine = `<div class="pquota">${apxT('js.plan_quota_left').replace('{left}', left.toFixed(2)).replace('{granted}', granted.toFixed(2))}
               <div class="qbar"><i style="width:${pct}%"></i></div></div>`;
           }
         }
         card.innerHTML = `
-          ${isActive ? `<span class="badge">${apxT('js.plan_current')}</span>` : ''}
-          <div class="pname">${plan.name}</div>
+          ${isActive ? `<span class="badge${activeSubs.length>1?' multi':''}">${apxT('js.plan_subscribed')}</span>` : ''}
+          <div class="pname">${esc(plan.name)}</div>
           <div class="pprice">¥${Number(plan.price).toFixed(2)} <small>/ ${plan.period_days} ${apxT('js.plan_days')}</small></div>
-          <div class="pdesc">${plan.description||''}</div>
+          <div class="pdesc">${esc(plan.description||'')}</div>
           ${quotaLine}${usedLine}
           <ul class="feats">${feats}</ul>
           ${isActive
-            ? `<button class="btn secondary" disabled>${apxT('js.plan_subscribed')}</button>`
-            : `<button class="btn" data-id="${plan.id}">${apxT('js.plan_subscribe').replace('{price}', Number(plan.price).toFixed(2))}</button>`}
+            ? `<button class="btn secondary" data-id="${esc(plan.id)}" data-renew="1">${apxT('js.plan_renew').replace('{price}', Number(plan.price).toFixed(2))}</button>`
+            : `<button class="btn" data-id="${esc(plan.id)}">${apxT('js.plan_subscribe').replace('{price}', Number(plan.price).toFixed(2))}</button>`}
         `;
         grid.appendChild(card);
       });

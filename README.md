@@ -10,7 +10,6 @@
 - [技术栈](#技术栈)
 - [快速开始](#快速开始)
 - [配置说明](#配置说明)
-- [目录结构](#目录结构)
 - [功能详解](#功能详解)
 - [API 端点概览](#api-端点概览)
 - [测试](#测试)
@@ -101,6 +100,29 @@ python -m APIProxy
 
 首次启动会自动：初始化数据库 schema（Alembic 迁移，失败回退幂等建表）、生成自签名证书（如启用 HTTPS）、生成 Debug Console 密钥。
 
+### 3.1 运行环境（避免开发时打到真实数据）
+
+```bash
+python -m APIProxy -e dev      # development，隔离
+python -m APIProxy -e prod     # production，真实配置
+python -m APIProxy             # 未指定，等同以往行为
+```
+
+`-e` / `-env` / `--environment` 三种写法等价，环境名支持别名（`dev` / `devlop` / `devlopment` / `local`，`prod` / `prd` / `live`，`test` / `ci`）。
+
+隔离环境（`development` / `testing`）与真实数据完全分开：
+
+| 项目 | 隔离环境取值 |
+|---|---|
+| 配置文件 | 独立的 `config.<env>.yaml`（首次启动自动生成，不加载真实 `config.yaml` 的上游 Key / SMTP / 支付凭据） |
+| 数据库 | 强制 sqlite `data/<env>/users.db` |
+| Redis | 置空，回退本地实现 |
+| 端口 | `development` 5002 / `testing` 5099（不占生产的 5000） |
+| 实例锁 | `data/<env>/.apiproxy.lock`，可与生产实例同时运行 |
+| Debug Console / 集群 | 关闭，不抢端口、不参与组播选举 |
+
+`verify_loaded_config()` 在配置加载后二次校验：隔离环境若被外部 `DB_TYPE` / `DATABASE_URL` / `REDIS_URL` 指回真实库，直接拒启（exit 3）。
+
 ### 4. 验证
 
 ```bash
@@ -132,78 +154,13 @@ curl http://localhost:5000/metrics
 
 ---
 
-## 目录结构
-
-```
-APIProxy/
-├── __main__.py            # 入口：create_app、preflight、启动
-├── app.py                 # Quart app 实例
-├── configs.py             # 配置加载
-├── db.py                  # 数据库抽象层（SQLite/PostgreSQL）
-├── upstreams.py           # 多上游管理
-├── pricing.py             # 定价解析
-├── oauth.py               # OAuth 2.0 授权服务器
-├── waf.py                 # WAF + 行为监测
-├── security.py            # 封禁、设备指纹
-├── Debug Console.py / debug_console_server.py / debug_console_crypto.py  # Debug Console 远程控制台
-├── scheduler.py           # 定时任务调度器
-├── cluster.py             # 集群发现与 LB
-├── social.py              # 社交（帖子/好友/聊天/转账）
-├── cloudflare.py          # Cloudflare 真实 IP
-├── redis_client.py        # Redis 客户端
-├── constants.py           # token 计价常量
-├── apikey.py              # API Key 管理
-├── hooks.py / announcements.py  # 钩子 / 公告
-│
-├── core/                  # 从 core.py 拆出的职责模块（13 个）
-│   ├── core_db.py         # 数据库基础层
-│   ├── core_http.py       # 请求上下文
-│   ├── core_net_utils.py  # CIDR/URI/scope
-│   ├── core_security_utils.py  # HTML 净化、用户名、安全常量
-│   ├── core_auth.py       # 权限、封禁检查
-│   ├── core_proxy_utils.py  # 上游 payload、chat↔responses
-│   ├── core_rate_limit.py # 限流
-│   ├── core_billing.py    # 计费、原子扣费
-│   ├── core_oauth.py      # OAuth 辅助
-│   ├── core_docs.py       # 文档、用量统计
-│   ├── core_tasks.py      # UserTaskManager 队列/Worker
-│   ├── core_session.py    # 会话管理
-│   └── core_debug_console.py       # Debug Console 密钥 + 命令 handler
-├── core.py                # 聚合入口：__all__ 重导出 + CSRF + 登录日志
-│
-├── routes/                # 12 个路由蓝图
-│   ├── chat_proxy.py      # OpenAI 兼容代理
-│   ├── auth.py / user.py / admin.py / recharge.py
-│   ├── social.py / oauth_routes.py / debug_console_routes.py
-│   ├── pages.py / email_captcha.py / health.py / cluster_routes.py
-│
-├── middleware/
-│   └── security_middleware.py  # WAF / CSRF / 安全头
-├── utils/
-│   ├── metrics.py         # Prometheus 指标
-│   ├── errors.py / endpoints.py / logging_setup.py
-│
-├── tests/                 # 148 个测试用例
-├── docs/                  # api.md、OAUTH_GUIDE.md
-├── migrations/            # Alembic 迁移
-├── certs/                 # TLS 证书
-├── Dockerfile / docker-compose.yml / nginx_example.conf
-├── prometheus_alerts.yml  # Prometheus 告警规则
-├── .env.example           # 环境变量模板（cp 为 .env 即自动加载）
-└── config.yaml.example    # 配置模板（config.yaml 含密钥不入库）
-```
-
-> **架构说明**：`core.py` 原为 2489 行的 God module，已拆分为 13 个职责单一模块，`core.py` 仅保留 `__all__` 重导出（134 个符号）与少量未下沉功能，`from APIProxy import core; core.xxx` 及 `from ..core import *` 完全向后兼容。
-
----
-
 ## 功能详解
 
 ### 代理与计费
 
 - 请求进入 `/v1/chat/completions` 或 `/v1/responses` 后，按模型挑选「启用 + 未禁用该模型 + 优先级最高」的上游。
-- 每个用户拥有独立队列与 Worker（`UserTaskManager`），串行处理该用户的请求，避免并发超支。
-- 计费采用「查表法」按字符估算 token，再乘以每百万 token 单价（由 `pricing` 解析，支持时段价与上游专属价）。
+- 每个用户拥有独立队列与 Worker，串行处理该用户的请求，避免并发超支。
+- 计费采用「查表法」按字符估算 token，再乘以每百万 token 单价（支持时段价与上游专属价）。
 - 扣费为原子操作（`BEGIN IMMEDIATE` 锁定行），先预扣输入费用，输出产生后再强制扣输出费用，失败自动回退。
 
 ### 安全
@@ -220,8 +177,7 @@ APIProxy/
 ### Debug Console 远程控制台
 
 - TCP 服务（独立端口）+ Web 管理端双重认证。
-- 25 个命令：用户管理（增删查、封禁、余额）、充值审批、会话管理、API Key 管理、Debug Console 密钥管理、IP 白名单等。
-- 命令分发已拆为 `_Debug Console_cmd_<name>` handler + `_DEBUG_CONSOLE_HANDLERS` 映射表。
+- 提供覆盖用户管理、充值审批、会话与 API Key 管理、IP 白名单等的运维命令集；含强停 / 重启等高危操作（均需二次确认，会截断在途请求与流式响应）。
 
 ### 集群
 

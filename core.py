@@ -66,7 +66,7 @@ __all__ = [
     '_validate_debug_console_key', '_list_debug_console_keys', '_revoke_debug_console_key', '_execute_debug_console_command',
     'DEBUG_CONSOLE_KEY_LENGTH', '_get_client_ip', '_get_user_agent', '_record_login_log', '_ip_in_cidr',
     '_whitelist_bypass', '_neg_time_key', 'MODELS_CACHE_TTL', '_MODELS_CACHE',
-    '_normalize_upstream_payload', '_concat_text_parts', '_responses_input_to_messages',
+    '_normalize_upstream_payload', '_coerce_bool', '_concat_text_parts', '_responses_input_to_messages',
     '_chat_to_responses', '_sse_response_event', '_oauth_redirect_error',
     '_is_absolute_http_uri', '_oauth_ensure_user', 'OAUTH_API_RESOURCES', '_scope_satisfied',
     '_ALLOWED_SECTIONS', '_debug_console_auth', '_start_debug_console_server_thread', '_usage_daily',
@@ -94,7 +94,7 @@ from .social import (_get_current_user, _require_login, _generate_post_id,
 from .core_security_utils import (_DANGEROUS_TAGS, _DANGEROUS_ATTRS, _JAVASCRIPT_URI,
                                   _sanitize_user_content, _USERNAME_ALLOWED, _is_safe_username,
                                   MIN_PASSWORD_LENGTH, MAX_USERNAME_LENGTH)
-from .core_proxy_utils import (_neg_time_key, _normalize_upstream_payload, _concat_text_parts,
+from .core_proxy_utils import (_neg_time_key, _normalize_upstream_payload, _coerce_bool, _concat_text_parts,
                                _responses_input_to_messages, _chat_to_responses, _sse_response_event)
 from .core_net_utils import _ip_in_cidr, _is_absolute_http_uri, _scope_satisfied
 from .core_db import _get_conn, async_db_query

@@ -61,7 +61,10 @@ def callback_url_for(provider_id: str) -> str:
 async def list_providers() -> list:
     rows = await async_db_query(
         "SELECT id, name, display_name, issuer, authorization_endpoint, token_endpoint, "
-        "userinfo_endpoint, jwks_uri, client_id, enabled, auto_create, button_order, created_at "
+        "userinfo_endpoint, jwks_uri, client_id, enabled, auto_create, button_order, created_at, "
+        # 只回「是否设置了密钥」的存在性标记，绝不把明文或哈希带出数据层
+        "CASE WHEN COALESCE(client_secret_hash, '') <> '' OR COALESCE(client_secret, '') <> '' "
+        "     THEN 1 ELSE 0 END AS has_client_secret "
         "FROM oidc_providers ORDER BY button_order ASC, id ASC")
     return [dict(r) for r in rows]
 

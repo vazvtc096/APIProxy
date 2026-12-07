@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="{{ html_lang }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>我的应用</title>
+<link rel="stylesheet" href="/static/fonts/fonts.css">
+<link rel="stylesheet" href="/static/css/oauth.css">
+<link rel="stylesheet" href="/static/vendor/bootstrap-icons/bootstrap-icons.css">
+<style nonce="{{ csp_nonce }}">
+  /* 复用 oauth.css 的配色变量，但改成常规页面布局（不是居中的单卡片） */
+  body { display: block; padding: 0; }
+  /* 平台统一导航：几何由宿主页提供，_sidebar.html 只负责内容与交互 */
+  .apx-layout { display: flex; min-height: 100vh; padding-top: 64px; }
+  .apx-content { flex: 1; min-width: 0; margin-left: 240px; }
+  .sidebar {
+    position: fixed; top: 64px; bottom: 0; left: 0; z-index: 5;
+    width: 240px; overflow-y: auto; padding: 24px 0;
+    background: #fff; border-right: 1px solid #f0f0f0;
+  }
+  .sidebar-section { margin-bottom: 24px; }
+  .sidebar-section-title {
+    font-size: 11px; font-weight: 600; color: #9ca3af;
+    text-transform: uppercase; letter-spacing: .5px;
+    padding: 0 20px; margin-bottom: 8px;
+  }
+  .sidebar-item {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 20px; font-size: 14px; color: #666;
+    text-decoration: none; border-left: 3px solid transparent; cursor: pointer;
+  }
+  .sidebar-item:hover { background: #fafafa; color: #1a1a1a; }
+  .sidebar-item.active { background: #f0f2ff; color: #667eea;
+                         border-left-color: #667eea; font-weight: 500; }
+  .sidebar-item i { font-size: 18px; width: 20px; text-align: center; }
+  .sidebar-group-body .sidebar-item { padding-left: 24px; }
+  @media (max-width: 900px) {
+    .sidebar { display: none !important; }
+    .apx-content { margin-left: 0; }
+  }
+  .apx-topbar {
+    position: relative; z-index: 2;
+    display: flex; align-items: center; gap: 12px;
+    padding: 14px 24px;
+    border-bottom: 1px solid var(--oa-card-br);
+    background: color-mix(in srgb, var(--oa-card) 82%, transparent);
+    backdrop-filter: blur(8px);
+  }
+  .apx-brand { display: flex; align-items: center; gap: 9px; text-decoration: none; }
+  .apx-brand img { width: 28px; height: 28px; border-radius: 8px; display: block; }
+  .apx-brand .oa-brand-tx { font-size: 15px; }
+  .apx-user { margin-left: auto; font-size: 13px; color: var(--oa-tx3); }
+
+  .apx-main {
+    position: relative; z-index: 1;
+    max-width: 760px; margin: 0 auto; padding: 28px 20px 64px;
+  }
+  .apx-card {
+    background: var(--oa-card);
+    border: 1px solid var(--oa-card-br);
+    border-radius: 16px;
+    padding: 22px 22px 20px;
+    box-shadow: var(--oa-shadow);
+    margin-bottom: 18px;
+  }
+  .apx-card-head { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 6px; }
+  .apx-card-head > div { flex: 1; min-width: 0; }
+  .apx-card h1 { font-size: 18px; margin-bottom: 6px; }
+  .apx-sub { font-size: 13px; line-height: 1.6; color: var(--oa-tx2); }
+  .apx-btn-sm { width: auto; padding: 8px 14px; font-size: 13.5px; flex: 0 0 auto; }
+
+  .apx-list { margin-top: 14px; }
+  .apx-item {
+    display: flex; align-items: center; gap: 12px;
+    padding: 13px 0;
+    border-top: 1px solid var(--oa-card-br);
+  }
+  .apx-avatar {
+    flex: 0 0 auto;
+    width: 42px; height: 42px; border-radius: 12px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 17px; font-weight: 700; color: var(--oa-accent-ink);
+    background: linear-gradient(135deg, var(--oa-accent), var(--oa-accent2));
+    overflow: hidden;
+  }
+  .apx-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .apx-item-body { flex: 1; min-width: 0; }
+  .apx-item-name { font-size: 14.5px; font-weight: 600; color: var(--oa-tx); }
+  .apx-item-meta {
+    font-size: 12px; color: var(--oa-tx3); margin-top: 3px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    word-break: break-all;
+  }
+  .apx-item-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+  .apx-mini {
+    padding: 6px 10px; font-size: 12.5px;
+    border-radius: 8px; cursor: pointer;
+    background: transparent; color: var(--oa-tx2);
+    border: 1px solid var(--oa-card-br);
+    font-family: inherit;
+  }
+  .apx-mini:hover { color: var(--oa-tx); border-color: var(--oa-tx3); }
+  .apx-mini.danger { color: var(--oa-danger); border-color: var(--oa-danger-br); }
+  .apx-mini.danger:hover { background: var(--oa-danger-bg); }
+  .apx-empty { padding: 18px 0; font-size: 13px; color: var(--oa-tx3); }
+
+  /* 弹层：z-index 必须压过 navbar(100)/用户下拉(200)/主题浮标(9000)，否则顶部按钮被盖住点不到 */
+  .apx-modal {
+    position: fixed; inset: 0; z-index: 10000;
+    display: flex; align-items: flex-start; justify-content: center;
+    padding: 20px;
+    overflow-y: auto; overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    background: rgba(8, 12, 24, .55);
+    backdrop-filter: blur(3px);
+  }
+  .apx-modal[hidden] { display: none; }
+  .apx-modal-box {
+    width: 100%; max-width: min(720px, 94vw);
+    max-height: 88vh; margin: auto; overflow: auto;
+    -webkit-overflow-scrolling: touch;
+    background: var(--oa-card);
+    border: 1px solid var(--oa-card-br);
+    border-radius: 16px;
+    padding: 22px;
+    box-shadow: 0 30px 80px -30px rgba(0, 0, 0, .6);
+  }
+  .apx-modal-box h2 { font-size: 17px; margin-bottom: 16px; }
+  .apx-field { display: block; margin-bottom: 13px; }
+  .apx-field span { display: block; font-size: 13px; font-weight: 600; color: var(--oa-tx); margin-bottom: 6px; }
+  .apx-field input[type="text"], .apx-field textarea {
+    width: 100%; padding: 10px 12px; font-family: inherit; font-size: 13.5px;
+    color: var(--oa-tx); background: var(--oa-input);
+    border: 1.5px solid var(--oa-card-br); border-radius: 10px; outline: none;
+  }
+  .apx-field input[type="text"]:focus, .apx-field textarea:focus {
+    border-color: var(--oa-accent); box-shadow: 0 0 0 3px rgba(34, 211, 238, .16);
+  }
+  .apx-field input[type="file"] { font-size: 12.5px; color: var(--oa-tx2); }
+  .apx-fieldset { border: 0; margin: 0 0 13px; }
+  .apx-fieldset > legend {
+    font-size: 13px; font-weight: 600; color: var(--oa-tx);
+    padding: 0; margin-bottom: 8px;
+  }
+  /* 16 项权限自己滚，别把整个弹窗撑到需要滚动（底栏会盖住列表） */
+  .apx-scopes { display: grid; gap: 6px; max-height: 190px; overflow-y: auto; padding-right: 4px; }
+  .apx-scope-row {
+    display: flex; align-items: flex-start; gap: 8px;
+    font-size: 12.5px; line-height: 1.5; color: var(--oa-tx2);
+  }
+  .apx-scope-row code { font-family: ui-monospace, monospace; color: var(--oa-tx); }
+  .apx-scope-row.is-danger code { color: var(--oa-danger); }
+  .apx-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--oa-tx2); margin-bottom: 14px; }
+  /* 权限列表自带滚动，按钮留在文档流末尾即可，不覆盖任何一行 */
+  .apx-modal-actions {
+    display: flex; gap: 10px; margin-top: 8px; padding-top: 12px;
+  }
+  .apx-modal-actions .oa-btn { flex: 1; }
+  /* 配置应用：字段 + 16 项权限信息量大，宽幅两列 + 主体滚动（密钥弹窗仍用窄版） */
+  .config-box { max-width: min(960px, 96vw); max-height: min(92vh, 900px); overflow: hidden; display: flex; flex-direction: column; padding: 22px 24px; }
+  .config-box > h2, .config-box > .apx-sub, .config-box > .oa-err, .config-box > .apx-modal-actions { flex: 0 0 auto; }
+  .oa-config-grid { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 6px;
+                    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 18px; }
+  .oa-config-grid .apx-fieldset { grid-column: 1 / -1; }
+  .config-box .apx-scopes { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: none; }
+  @media (max-width: 720px) { .oa-config-grid { grid-template-columns: 1fr; } .config-box .apx-scopes { grid-template-columns: 1fr; } }
+  .apx-secret {
+    margin-top: 12px; padding: 12px 14px;
+    background: var(--oa-chip); border-radius: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px; color: var(--oa-tx);
+    word-break: break-all;
+    white-space: pre-line;
+  }
+  .apx-warn { margin-top: 10px; font-size: 12.5px; line-height: 1.6; color: var(--oa-danger); }
+
+  /* 暗色防线：平台主题系统的通配 !important 会把文字刷白，这里抢回层次 */
+  html[data-theme="dark"] .apx-card h1,
+  html[data-theme="dark"] .apx-item-name,
+  html[data-theme="dark"] .apx-field span,
+  html[data-theme="dark"] .apx-fieldset > legend,
+  html[data-theme="dark"] .apx-modal-box h2 { color: var(--oa-tx) !important; }
+  html[data-theme="dark"] .apx-sub,
+  html[data-theme="dark"] .apx-scope-row,
+  html[data-theme="dark"] .apx-check,
+  html[data-theme="dark"] .apx-mini { color: var(--oa-tx2) !important; }
+  html[data-theme="dark"] .apx-item-meta,
+  html[data-theme="dark"] .apx-empty,
+  html[data-theme="dark"] .apx-user { color: var(--oa-tx3) !important; }
+  html[data-theme="dark"] .apx-mini.danger,
+  html[data-theme="dark"] .apx-warn,
+  html[data-theme="dark"] .apx-scope-row.is-danger code { color: var(--oa-danger) !important; }
+  html[data-theme="dark"] .apx-field input[type="text"],
+  html[data-theme="dark"] .apx-field textarea {
+    background: var(--oa-input) !important; color: var(--oa-tx) !important;
+    border-color: var(--oa-card-br) !important;
+  }
+
+  @media (max-width: 560px) {
+    .apx-card-head { flex-direction: column; }
+    .apx-btn-sm { width: 100%; }
+    .apx-item { flex-wrap: wrap; }
+    .apx-item-actions { width: 100%; justify-content: flex-end; }
+  }
+</style>
+</head>
+<body>
+<div class="oa-bg" aria-hidden="true"></div>
+{% include "_navbar_css.html" %}
+{% include "_navbar.html" %}
+<div class="apx-layout">
+  {% with active_page = 'oauth_apps' %}
+  {% include "_sidebar.html" %}
+  {% endwith %}
+  <div class="apx-content">
+<main class="apx-main">
+  <section class="apx-card">
+    <div class="apx-card-head">
+      <div>
+        <h1>我的应用</h1>
+        <p class="apx-sub">填个名字就能创建，获得 <b>App ID</b> 与 <b>App Secret</b>。回调地址和申请的权限由第三方在发起授权时声明，授权页展示并由用户确认；这里只为每个应用配置回调白名单与权限上限。</p>
+      </div>
+      <button class="oa-btn oa-btn-primary apx-btn-sm" id="btn-create" type="button">创建应用</button>
+    </div>
+    <div class="apx-list" id="app-list"><div class="apx-empty">加载中…</div></div>
+  </section>
+
+  <section class="apx-card">
+    <h1>已授权应用</h1>
+    <p class="apx-sub">授权在 7 天内有效，期内应用无需重复征求你的同意；过期后会自动重新弹出授权页。你可以随时在这里撤销。</p>
+    <div class="apx-list" id="grant-list"><div class="apx-empty">加载中…</div></div>
+  </section>
+</main>
+  </div>
+</div>
+
+<!-- 创建应用 -->
+<div class="apx-modal" id="modal" hidden>
+  <div class="apx-modal-box">
+    <h2>创建应用</h2>
+    <p class="apx-sub">只需一个名字。创建后可在应用卡片上点「配置」补回调地址与权限上限。</p>
+    <div id="modal-err" class="oa-err" hidden></div>
+    <label class="apx-field">
+      <span>应用名称</span>
+      <input type="text" id="f-name" maxlength="64" placeholder="例如：我的博客">
+    </label>
+    <label class="apx-field">
+      <span>应用图标（可选，PNG / JPEG / WebP / GIF，≤256KB）</span>
+      <input type="file" id="f-logo" accept="image/png,image/jpeg,image/webp,image/gif">
+    </label>
+    <label class="apx-field">
+      <span>简介（可选，显示在授权页）</span>
+      <input type="text" id="f-desc" maxlength="120">
+    </label>
+    <div class="apx-modal-actions">
+      <button class="oa-btn oa-btn-ghost" id="btn-cancel" type="button">取消</button>
+      <button class="oa-btn oa-btn-primary" id="btn-submit" type="button">创建</button>
+    </div>
+  </div>
+</div>
+
+<!-- 应用配置（创建后按需补，不塞进创建表单） -->
+<div class="apx-modal" id="config-modal" hidden>
+  <div class="apx-modal-box config-box">
+    <h2>配置应用</h2>
+    <p class="apx-sub">回调地址与权限由第三方在发起授权时声明；这里只设安全边界，授权页会把实际申请的权限展示给用户确认。</p>
+    <div id="config-err" class="oa-err" hidden></div>
+    <div class="oa-config-grid">
+    <label class="apx-field">
+      <span>应用名称</span>
+      <input type="text" id="c-name" maxlength="64">
+    </label>
+    <label class="apx-field">
+      <span>更换图标（可选，不选择则保留原图）</span>
+      <input type="file" id="c-logo" accept="image/png,image/jpeg,image/webp,image/gif">
+    </label>
+    <label class="apx-field">
+      <span>应用主页（可选）</span>
+      <input type="text" id="c-url" maxlength="200" placeholder="https://example.com">
+    </label>
+    <label class="apx-field">
+      <span>简介（可选，显示在授权页）</span>
+      <input type="text" id="c-desc" maxlength="120">
+    </label>
+    <label class="apx-field">
+      <span>回调地址白名单（每行一个，必须 https:// 或 http://localhost）</span>
+      <textarea id="c-uris" rows="3" placeholder="https://example.com/oauth/callback"></textarea>
+    </label>
+    <fieldset class="apx-fieldset">
+      <legend>权限上限（留空 = 默认安全基线）</legend>
+      <div class="apx-scopes" id="c-scopes">
+        {% for item in scope_catalog %}
+        <label class="apx-scope-row{% if item.sensitive %} is-danger{% endif %}">
+          <input type="checkbox" value="{{ item.scope }}">
+          <span><code>{{ item.scope }}</code> — {{ item.desc }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    </div>
+    <div class="apx-modal-actions">
+      <button class="oa-btn oa-btn-ghost" id="btn-config-cancel" type="button">取消</button>
+      <button class="oa-btn oa-btn-primary" id="btn-config-save" type="button">保存配置</button>
+    </div>
+  </div>
+</div>
+
+<!-- 密钥展示 -->
+<div class="apx-modal" id="secret-modal" hidden>
+  <div class="apx-modal-box">
+    <h2 id="secret-title">应用已创建</h2>
+    <p class="apx-sub">请立即保存下面的凭据。App Secret 只在这里显示一次，之后无法再次查看（可重建）。</p>
+    <div class="apx-secret" id="secret-body"></div>
+    <p class="apx-sub">回调地址白名单与权限上限在应用卡片的「配置」里按需修改，创建时不用填。</p>
+    <div class="apx-warn">不要把它提交到代码仓库，也不要放进前端页面。</div>
+    <div class="apx-modal-actions">
+      <button class="oa-btn oa-btn-primary" id="btn-secret-done" type="button">我已保存</button>
+    </div>
+  </div>
+</div>
+
+<script nonce="{{ csp_nonce }}">
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+
+  function avatar(name, logo) {
+    const box = document.createElement('span');
+    box.className = 'apx-avatar';
+    if (logo) {
+      const img = document.createElement('img');
+      img.src = logo;
+      img.alt = '';
+      box.appendChild(img);
+    } else {
+      box.textContent = (name || '?').trim().charAt(0).toUpperCase();
+    }
+    return box;
+  }
+
+  function item(name, metaLines, actions, logo) {
+    const row = document.createElement('div');
+    row.className = 'apx-item';
+    row.appendChild(avatar(name, logo));
+    const body = document.createElement('div');
+    body.className = 'apx-item-body';
+    const title = document.createElement('div');
+    title.className = 'apx-item-name';
+    title.textContent = name;
+    body.appendChild(title);
+    metaLines.forEach((t) => {
+      const meta = document.createElement('div');
+      meta.className = 'apx-item-meta';
+      meta.textContent = t;
+      body.appendChild(meta);
+    });
+    row.appendChild(body);
+    const acts = document.createElement('div');
+    acts.className = 'apx-item-actions';
+    actions.forEach((a) => acts.appendChild(a));
+    row.appendChild(acts);
+    return row;
+  }
+
+  function mini(text, cls, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'apx-mini' + (cls ? ' ' + cls : '');
+    b.textContent = text;
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  async function api(url, opts) {
+    const resp = await fetch(url, opts || {});
+    let data = null;
+    try { data = await resp.json(); } catch (e) { data = null; }
+    if (!resp.ok) {
+      const msg = (data && (data.error_description || data.error)) || ('HTTP ' + resp.status);
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  function fmtTime(ts) {
+    if (!ts && ts !== 0) return '';
+    const n = Number(ts);
+    if (!isFinite(n) || n <= 0) return '';
+    const d = new Date(n > 1e12 ? n : n * 1000);
+    return d.toLocaleString();
+  }
+
+  // ---------------- 我的应用 ----------------
+  async function loadApps() {
+    const list = $('app-list');
+    try {
+      const apps = await api('/api/oauth-apps');
+      list.textContent = '';
+      if (!apps.length) {
+        const empty = document.createElement('div');
+        empty.className = 'apx-empty';
+        empty.textContent = '还没有创建过应用。点右上角「创建应用」开始。';
+        list.appendChild(empty);
+        return;
+      }
+      apps.forEach((a) => {
+        const actions = [];
+        actions.push(mini('配置', '', () => openConfig(a)));
+        if (a.is_confidential) {
+          actions.push(mini('重置密钥', '', async () => {
+            if (!confirm('重置后旧的 App Secret 立即失效，确定继续？')) return;
+            try {
+              const r = await api('/api/oauth-apps/' + encodeURIComponent(a.client_id) + '/rotate',
+                                   { method: 'POST' });
+              showSecret('新的 App Secret', r);
+            } catch (e) { alert('重置失败：' + e.message); }
+          }));
+        }
+        actions.push(mini('删除', 'danger', async () => {
+          if (!confirm('删除后该应用的授权与令牌全部失效，且不可恢复。确定删除「' + a.client_name + '」？')) return;
+          try {
+            await api('/api/oauth-apps/' + encodeURIComponent(a.client_id), { method: 'DELETE' });
+            loadApps();
+            loadGrants();
+          } catch (e) { alert('删除失败：' + e.message); }
+        }));
+        const metas = ['App ID: ' + a.client_id];
+        if (!a.is_confidential) metas.push('公开客户端（无 App Secret，强制 PKCE）');
+        metas.push(a.redirect_uris ? '回调白名单: ' + a.redirect_uris
+                                   : '尚未配置回调地址，授权前请先点「配置」添加');
+        list.appendChild(item(a.client_name, metas, actions, a.logo_base64));
+      });
+    } catch (e) {
+      list.textContent = '';
+      const err = document.createElement('div');
+      err.className = 'oa-err';
+      err.textContent = '加载失败：' + e.message;
+      list.appendChild(err);
+    }
+  }
+
+  // ---------------- 已授权应用 ----------------
+  async function loadGrants() {
+    const list = $('grant-list');
+    try {
+      const grants = await api('/api/oauth-apps/grants');
+      list.textContent = '';
+      if (!grants.length) {
+        const empty = document.createElement('div');
+        empty.className = 'apx-empty';
+        empty.textContent = '还没有授权过任何应用。';
+        list.appendChild(empty);
+        return;
+      }
+      grants.forEach((g) => {
+        const expires = fmtTime(g.expires_at);
+        const metas = ['权限: ' + (g.scope || 'api')];
+        if (expires) metas.push('有效至 ' + expires);
+        const actions = [mini('撤销', 'danger', async () => {
+          if (!confirm('撤销后该应用立即失去访问权限，确定？')) return;
+          try {
+            await api('/api/oauth-apps/grants/' + encodeURIComponent(g.client_id), { method: 'DELETE' });
+            loadGrants();
+          } catch (e) { alert('撤销失败：' + e.message); }
+        })];
+        list.appendChild(item(g.client_name || g.client_id, metas, actions, g.logo_base64));
+      });
+    } catch (e) {
+      list.textContent = '';
+      const err = document.createElement('div');
+      err.className = 'oa-err';
+      err.textContent = '加载失败：' + e.message;
+      list.appendChild(err);
+    }
+  }
+
+  // ---------------- 创建 ----------------
+  function openModal() {
+    $('modal-err').hidden = true;
+    $('modal').hidden = false;
+    $('f-name').focus();
+  }
+  function closeModal() { $('modal').hidden = true; }
+
+  function setErr(msg) {
+    const box = $('modal-err');
+    box.textContent = msg;
+    box.hidden = false;
+  }
+
+  function readLogoFile(file) {
+    if (file.size > 256 * 1024) return Promise.reject(new Error('图标超过 256KB'));
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result || ''));
+      fr.onerror = () => reject(new Error('读取图标失败'));
+      fr.readAsDataURL(file);
+    });
+  }
+
+  function readLogo() {
+    const file = $('f-logo').files && $('f-logo').files[0];
+    return file ? readLogoFile(file) : Promise.resolve('');
+  }
+
+  async function submitCreate() {
+    const name = $('f-name').value.trim();
+    if (!name) { setErr('请填写应用名称'); return; }
+    $('btn-submit').disabled = true;
+    try {
+      const logo = await readLogo();
+      const payload = {
+        client_name: name,
+        logo_base64: logo,
+        description: $('f-desc').value.trim(),
+      };
+      const resp = await api('/api/oauth-apps', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      closeModal();
+      $('f-name').value = ''; $('f-desc').value = ''; $('f-logo').value = '';
+      showSecret('应用已创建', resp);
+      loadApps();
+    } catch (e) {
+      setErr('创建失败：' + e.message);
+    } finally {
+      $('btn-submit').disabled = false;
+    }
+  }
+
+  // ---------------- 创建之后的应用配置 ----------------
+  let configuring = null;
+
+  function setConfigErr(msg) {
+    const box = $('config-err');
+    box.textContent = msg;
+    box.hidden = false;
+  }
+
+  function openConfig(a) {
+    configuring = a;
+    $('config-err').hidden = true;
+    $('c-name').value = a.client_name || '';
+    $('c-url').value = a.client_url || '';
+    $('c-desc').value = a.description || '';
+    $('c-uris').value = (a.redirect_uris || '').split(',')
+      .map((s) => s.trim()).filter(Boolean).join('\n');
+    $('c-logo').value = '';
+    const allowed = new Set((a.scopes || '').split(/\s+/).filter(Boolean));
+    document.querySelectorAll('#c-scopes input').forEach((el) => {
+      el.checked = allowed.has(el.value);
+    });
+    $('config-modal').hidden = false;
+  }
+
+  function closeConfig() { $('config-modal').hidden = true; configuring = null; }
+
+  async function submitConfig() {
+    if (!configuring) return;
+    const name = $('c-name').value.trim();
+    if (!name) { setConfigErr('请填写应用名称'); return; }
+    const payload = {
+      client_name: name,
+      client_url: $('c-url').value.trim(),
+      description: $('c-desc').value.trim(),
+      redirect_uris: $('c-uris').value.split('\n').map((s) => s.trim()).filter(Boolean),
+      scopes: Array.from(document.querySelectorAll('#c-scopes input:checked'))
+        .map((el) => el.value).join(' '),
+    };
+    const file = $('c-logo').files && $('c-logo').files[0];
+    if (file) {
+      try { payload.logo_base64 = await readLogoFile(file); }
+      catch (e) { setConfigErr(e.message); return; }
+    }
+    $('btn-config-save').disabled = true;
+    try {
+      await api('/api/oauth-apps/' + encodeURIComponent(configuring.client_id), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      closeConfig();
+      loadApps();
+    } catch (e) {
+      setConfigErr('保存失败：' + e.message);
+    } finally {
+      $('btn-config-save').disabled = false;
+    }
+  }
+
+  function showSecret(title, data) {
+    $('secret-title').textContent = title;
+    const box = $('secret-body');
+    box.textContent = '';
+    const lines = ['App ID: ' + data.client_id];
+    if (data.client_secret) lines.push('App Secret: ' + data.client_secret);
+    box.textContent = lines.join('\n');
+    $('secret-modal').hidden = false;
+  }
+
+  $('btn-create').addEventListener('click', openModal);
+  $('btn-cancel').addEventListener('click', closeModal);
+  $('btn-submit').addEventListener('click', submitCreate);
+  $('btn-config-cancel').addEventListener('click', closeConfig);
+  $('btn-config-save').addEventListener('click', submitConfig);
+  $('btn-secret-done').addEventListener('click', () => { $('secret-modal').hidden = true; });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeModal(); closeConfig(); $('secret-modal').hidden = true;
+    }
+  });
+
+  loadApps();
+  loadGrants();
+})();
+</script>
+</body>
+</html>

@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>系统设置 - 管理员后台</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    <link rel="stylesheet" href="/static/fonts/fonts.css">
+    <link rel="stylesheet" href="/static/vendor/bootstrap-icons/bootstrap-icons.css">
     <style nonce="{{ csp_nonce }}">
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #fafafa; color: #1a1a1a; min-height: 100vh; }
@@ -202,13 +202,142 @@
                     <input type="password" id="smtp-pass" style="width:220px;" autocomplete="new-password" placeholder="留空 = 不修改">
                 </div>
                 <div class="form-row">
-                    <label>发件人名称</label>
-                    <input type="text" id="smtp-from" style="width:220px;">
+                    <label>发件人显示名</label>
+                    <input type="text" id="smtp-from" style="width:220px;" placeholder="如 APIProxy；发件地址自动使用上方账号">
                     <span id="smtp-status" class="badge badge-off"></span>
                 </div>
                 <div class="form-row">
                     <button class="btn btn-primary btn-sm" data-action="saveSmtp">保存邮件设置</button>
                 </div>
+            </div>
+
+            <div class="card">
+                <h3>注册式 OAuth<span id="oauth-override" style="display:none;" class="badge badge-warn">已由 WebUI 覆盖</span></h3>
+                <div class="hint">第三方应用授权的有效期、应用图标体积上限、每人可创建的应用数，以及是否开放动态注册端点（无论开关如何，注册都必须先登录）。保存后即时生效；已发出的授权仍按原有效期计算。</div>
+                <div class="form-row">
+                    <label>授权有效期（天）</label>
+                    <input type="number" id="oauth-ttl" min="1" max="365" style="width:100px;">
+                    <label>图标上限（KB）</label>
+                    <input type="number" id="oauth-logo" min="16" max="1024" style="width:100px;">
+                    <label>每人应用上限</label>
+                    <input type="number" id="oauth-max" min="1" max="200" style="width:100px;">
+                </div>
+                <div class="form-row">
+                    <label>开放动态注册端点（仍需登录）</label>
+                    <input type="checkbox" id="oauth-registration">
+                </div>
+                <div class="form-row">
+                    <button class="btn btn-primary btn-sm" data-action="saveOauth">保存 OAuth 设置</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>多媒体计价<span id="mp-override" style="display:none;" class="badge badge-warn">已由 WebUI 覆盖</span></h3>
+                <div class="hint">图片 / 音频 / 视频 / rerank 的单价（¥），扣费时按实际用量计算。保存后即时生效，无需重启。</div>
+                <div class="form-row">
+                    <label>每张图片</label>
+                    <input type="number" id="mp-image" min="0" step="0.01" style="width:110px;">
+                    <label style="min-width:auto;">每 KB 音频</label>
+                    <input type="number" id="mp-audio" min="0" step="0.001" style="width:110px;">
+                </div>
+                <div class="form-row">
+                    <label>每段视频</label>
+                    <input type="number" id="mp-video" min="0" step="0.1" style="width:110px;">
+                    <label style="min-width:auto;">rerank 每文档</label>
+                    <input type="number" id="mp-rerank" min="0" step="0.0001" style="width:110px;">
+                </div>
+                <div class="form-row">
+                    <button class="btn btn-primary btn-sm" data-action="saveMediaPricing">保存计价设置</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>渠道调度<span id="rtn-override" style="display:none;" class="badge badge-warn">已由 WebUI 覆盖</span></h3>
+                <div class="hint">渠道亲和让同一用户与模型在一段时间内粘住同一上游；冷却上限控制连续失败后的指数退避封顶。保存后下一次调度即生效。</div>
+                <div class="form-row">
+                    <label>亲和有效期（秒）</label>
+                    <input type="number" id="rtn-ttl" min="0" max="86400" step="30" style="width:120px;">
+                    <span style="font-size:12px;color:#9ca3af;">0 = 关闭</span>
+                    <label style="min-width:auto;">冷却上限（秒）</label>
+                    <input type="number" id="rtn-cooldown" min="60" max="86400" step="60" style="width:120px;">
+                </div>
+                <div class="form-row">
+                    <button class="btn btn-primary btn-sm" data-action="saveRouting">保存调度设置</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>网关策略<span id="gp-override" style="display:none;" class="badge badge-warn">已由 WebUI 覆盖</span></h3>
+                <div class="hint">默认语言、健康明细与指标端点的可见范围、联网搜索后端。保存后即时生效；探针地址 /health 与 /ready 始终公开。</div>
+                <div class="form-row">
+                    <label>默认语言</label>
+                    <select id="gp-locale" style="padding:8px 12px;font-size:14px;border:1px solid #e5e7eb;border-radius:8px;">
+                        <option value="zh-CN">简体中文</option>
+                        <option value="en-US">English</option>
+                    </select>
+                    <label style="min-width:auto;">搜索后端</label>
+                    <select id="gp-backend" style="padding:8px 12px;font-size:14px;border:1px solid #e5e7eb;border-radius:8px;">
+                        <option value="duckduckgo">DuckDuckGo（无需密钥）</option>
+                        <option value="serpapi">SerpAPI</option>
+                        <option value="brave">Brave Search</option>
+                    </select>
+                </div>
+                <div class="form-row">
+                    <label>健康明细仅内网可见</label>
+                    <label class="switch"><input type="checkbox" id="gp-health"><span class="slider"></span></label>
+                    <label style="min-width:auto;">放行私网访问 /metrics</label>
+                    <label class="switch"><input type="checkbox" id="gp-metrics"><span class="slider"></span></label>
+                </div>
+                <div class="form-row">
+                    <button class="btn btn-primary btn-sm" data-action="saveGatewayPolicy">保存网关策略</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>对话治理<span id="pg-override" style="display:none;" class="badge badge-warn">已由 WebUI 覆盖</span></h3>
+                <div class="hint">限制对话随请求携带的历史消息条数与单条消息落库长度。填 0 表示不限制，保存后下一次对话即生效。</div>
+                <div class="form-row">
+                    <label>历史消息条数上限</label>
+                    <input type="number" id="pg-context" min="0" max="10000" step="1" style="width:120px;">
+                    <label style="min-width:auto;">单条消息最大字符数</label>
+                    <input type="number" id="pg-msglen" min="0" max="1000000" step="1000" style="width:120px;">
+                </div>
+                <div class="form-row">
+                    <button class="btn btn-primary btn-sm" data-action="savePlayground">保存对话设置</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>集群负载权重<span id="cw-override" style="display:none;" class="badge badge-warn">已由 WebUI 覆盖</span></h3>
+                <div class="hint">LB 选主时按 CPU / 内存 / 连接数打分，得分越低越空闲。三项建议合计为 1，保存后下一次打分即生效。</div>
+                <div class="form-row">
+                    <label>CPU</label>
+                    <input type="number" id="cw-cpu" min="0" max="1" step="0.05" style="width:90px;">
+                    <label style="min-width:auto;">内存</label>
+                    <input type="number" id="cw-mem" min="0" max="1" step="0.05" style="width:90px;">
+                    <label style="min-width:auto;">连接数</label>
+                    <input type="number" id="cw-conn" min="0" max="1" step="0.05" style="width:90px;">
+                </div>
+                <div class="form-row">
+                    <button class="btn btn-primary btn-sm" data-action="saveClusterWeights">保存权重设置</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>在线支付<span id="pay-override" style="display:none;" class="badge badge-warn">已由 WebUI 覆盖</span></h3>
+                <div class="hint">全局开关与回调地址基址；下方可逐渠道配置商户参数与密钥，保存即时生效（registry 下单/回调时现读）。密钥类字段只写不读——回显为 ******，留空或保持 ****** 表示不修改；清除密钥请改配置文件的 payments.methods 段。挂在子路径时回调基址需带上挂载点前缀。</div>
+                <div class="form-row">
+                    <label>启用在线支付</label>
+                    <label class="switch"><input type="checkbox" id="pay-enabled"><span class="slider"></span></label>
+                </div>
+                <div class="form-row">
+                    <label>回调地址基址</label>
+                    <input type="text" id="pay-callback" maxlength="300" placeholder="https://example.com" style="width:320px;">
+                </div>
+                <div class="form-row">
+                    <button class="btn btn-primary btn-sm" data-action="savePayment">保存支付设置</button>
+                </div>
+                <div id="pay-channels"></div>
             </div>
 
             <div class="card">
@@ -253,6 +382,80 @@
                 </div>
                 <div class="form-row">
                     <button class="btn btn-primary btn-sm" data-action="saveParamLimits">保存治理设置</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>地域限制<span id="geo-override" style="display:none;" class="badge badge-warn">已由 WebUI 覆盖</span></h3>
+                <div class="hint">
+                    按国家 / 省州 / 城市限制访问，可选黑名单或白名单。位置来源：Cloudflare 的 CF-IPCountry / CF-Region-Code / CF-IPCity（仅 Cloudflare 链路采信，防伪造头；后两个需在 Cloudflare 开启「Add visitor location headers」）；未接入 Cloudflare 时可配置本地 MaxMind City 库。静态资源、健康检查、内部端点、控制台应急接口与回环/内网来源永不限制。
+                </div>
+                <div class="form-row">
+                    <label>启用限制</label>
+                    <label class="switch"><input type="checkbox" id="geo-enabled"><span class="slider"></span></label>
+                    <span id="geo-source" class="badge badge-off"></span>
+                </div>
+                <div class="form-row">
+                    <label>模式</label>
+                    <select id="geo-mode" style="padding:8px 12px;font-size:14px;border:1px solid #e5e7eb;border-radius:8px;">
+                        <option value="blacklist">黑名单（名单内拒绝）</option>
+                        <option value="whitelist">白名单（仅名单内放行）</option>
+                    </select>
+                </div>
+                <div class="form-row">
+                    <label>国家代码</label>
+                    <input type="text" id="geo-countries" placeholder="CN,HK,TW,SG,JP" style="width:320px;">
+                    <span style="font-size:12px;color:#9ca3af;">逗号分隔，如 CN,US,JP</span>
+                </div>
+                <div class="form-row">
+                    <label>省/州代码</label>
+                    <input type="text" id="geo-regions" placeholder="CN-ZJ,CN-GD,US-CA" style="width:320px;">
+                    <span style="font-size:12px;color:#9ca3af;">ISO 3166-2，形如 CN-ZJ；支持通配符 US-*；需位置头或本地 City 库才有数据</span>
+                </div>
+                <div class="form-row">
+                    <label>城市</label>
+                    <input type="text" id="geo-cities" placeholder="Hangzhou,Shanghai" style="width:320px;">
+                    <span style="font-size:12px;color:#9ca3af;">英文城市名，大小写不敏感；支持通配符，如 San*、*zhou</span>
+                </div>
+                <div class="form-row">
+                    <label>未知国家</label>
+                    <select id="geo-unknown" style="padding:8px 12px;font-size:14px;border:1px solid #e5e7eb;border-radius:8px;">
+                        <option value="allow">放行（拿不到国家时按放行处理）</option>
+                        <option value="block">拒绝（拿不到国家时按拒绝处理）</option>
+                    </select>
+                </div>
+
+                <div class="hint" style="margin-top:18px;">
+                    在线兜底查询 <span id="gl-override" style="display:none;" class="badge badge-warn">已由 WebUI 覆盖</span><br>
+                    本地拿不到国家时调用第三方 IP 库；客户端 IP 会发给该服务，结果按缓存时长复用（失败/查不到缓存 10 分钟）。
+                </div>
+                <div class="form-row">
+                    <label>启用在线查询</label>
+                    <label class="switch"><input type="checkbox" id="gl-enabled"><span class="slider"></span></label>
+                </div>
+                <div class="form-row">
+                    <label>服务商</label>
+                    <select id="gl-provider" style="padding:8px 12px;font-size:14px;border:1px solid #e5e7eb;border-radius:8px;">
+                        <option value="ip-api">ip-api.com（HTTP，45 次/分钟）</option>
+                        <option value="ipapi">ipapi.co（HTTPS）</option>
+                        <option value="ipwho">ipwho.is（HTTPS，免密钥）</option>
+                        <option value="ipinfo">ipinfo.io（HTTPS，建议配 token）</option>
+                        <option value="custom">自定义 URL</option>
+                    </select>
+                </div>
+                <div class="form-row">
+                    <label>自定义 URL</label>
+                    <input type="text" id="gl-url" placeholder="https://ipapi.co/{ip}/json/" style="width:320px;">
+                    <span style="font-size:12px;color:#9ca3af;">仅「自定义」时生效，支持 {ip} 与 {token}</span>
+                </div>
+                <div class="form-row">
+                    <label>超时（秒）</label>
+                    <input type="number" id="gl-timeout" step="0.1" min="0.2" max="10" style="width:90px;">
+                    <label style="min-width:auto;">缓存（小时）</label>
+                    <input type="number" id="gl-cache" step="1" min="1" max="720" style="width:90px;">
+                </div>
+                <div class="form-row">
+                    <button class="btn btn-primary btn-sm" data-action="saveGeoRestriction">保存地域限制</button>
                 </div>
             </div>
         </main>
@@ -320,9 +523,49 @@
                 $('nap-enabled').checked = !!np.enabled;
                 $('nap-url').value = np.base_url || 'http://127.0.0.1:3000';
                 $('nap-users').value = np.user_ids || '';                $('nap-groups').value = np.group_ids || '';
+                var oa = d.oauth || {};
+                $('oauth-ttl').value = oa.grant_ttl_days != null ? oa.grant_ttl_days : 7;
+                $('oauth-logo').value = oa.logo_max_kb != null ? oa.logo_max_kb : 256;
+                $('oauth-max').value = oa.max_apps_per_user != null ? oa.max_apps_per_user : 20;
+                $('oauth-registration').checked = oa.registration_open !== false;
+                var mp = d.media_pricing || {}, rtn = d.routing || {}, gp = d.gateway_policy || {};
+                $('mp-image').value = mp.image_per_unit != null ? mp.image_per_unit : 0.1;
+                $('mp-audio').value = mp.audio_per_kb != null ? mp.audio_per_kb : 0.002;
+                $('mp-video').value = mp.video_per_unit != null ? mp.video_per_unit : 1;
+                $('mp-rerank').value = mp.rerank_per_doc != null ? mp.rerank_per_doc : 0.0001;
+                $('rtn-ttl').value = rtn.affinity_ttl_seconds != null ? rtn.affinity_ttl_seconds : 300;
+                $('rtn-cooldown').value = rtn.cooldown_max_seconds != null ? rtn.cooldown_max_seconds : 3600;
+                $('gp-locale').value = gp.default_locale || 'zh-CN';
+                $('gp-backend').value = gp.websearch_backend || 'duckduckgo';
+                $('gp-health').checked = gp.health_detail_internal_only !== false;
+                $('gp-metrics').checked = gp.metrics_allow_private !== false;
+                var pg = d.playground || {}, cw = d.cluster_weights || {}, pay = d.payment || {};
+                $('pg-context').value = pg.context_limit != null ? pg.context_limit : 0;
+                $('pg-msglen').value = pg.msg_max_len != null ? pg.msg_max_len : 0;
+                $('cw-cpu').value = cw.cpu != null ? cw.cpu : 0.4;
+                $('cw-mem').value = cw.mem != null ? cw.mem : 0.3;
+                $('cw-conn').value = cw.conn != null ? cw.conn : 0.3;
+                $('pay-enabled').checked = pay.enabled !== false;
+                $('pay-callback').value = pay.callback_base || '';
                 var tb = d.token_billing || {};
                 $('tb-enabled').checked = !!tb.enabled;
                 $('tb-ratio').value = tb.cache_hit_ratio != null ? tb.cache_hit_ratio : 0.1;
+                var gr = d.geo_restriction || {};
+                $('geo-enabled').checked = !!gr.enabled;
+                $('geo-mode').value = gr.mode === 'whitelist' ? 'whitelist' : 'blacklist';
+                $('geo-unknown').value = gr.unknown === 'block' ? 'block' : 'allow';
+                $('geo-countries').value = (gr.countries || []).join(',');
+                $('geo-regions').value = (gr.regions || []).join(',');
+                $('geo-cities').value = (gr.cities || []).join(',');
+                var gl = d.geo_lookup || {};
+                $('gl-enabled').checked = !!gl.enabled;
+                $('gl-provider').value = gl.provider || 'ip-api';
+                $('gl-url').value = gl.url_template || '';
+                $('gl-timeout').value = gl.timeout != null ? gl.timeout : 1.5;
+                $('gl-cache').value = gl.cache_ttl_hours != null ? gl.cache_ttl_hours : 24;
+                var gs = $('geo-source');
+                gs.textContent = d.geoip_db_path ? '国家来源: 本地库优先' : '国家来源: Cloudflare 头';
+                gs.className = 'badge ' + (d.geoip_db_path ? 'badge-ok' : 'badge-warn');
                 var ov = d.overridden || {};
                 $('ba-override').style.display = ov.balance_alert ? '' : 'none';
                 $('db-override').style.display = ov.db_backup ? '' : 'none';
@@ -332,6 +575,16 @@
                 $('rt-override').style.display = ov.retention ? '' : 'none';
                 $('nap-override').style.display = ov.napcat ? '' : 'none';
                 $('tb-override').style.display = ov.token_billing ? '' : 'none';
+                $('oauth-override').style.display = ov.oauth ? '' : 'none';
+                $('mp-override').style.display = ov.media_pricing ? '' : 'none';
+                $('rtn-override').style.display = ov.routing ? '' : 'none';
+                $('gp-override').style.display = ov.gateway_policy ? '' : 'none';
+                $('pg-override').style.display = ov.playground ? '' : 'none';
+                $('cw-override').style.display = ov.cluster_weights ? '' : 'none';
+                $('pay-override').style.display = ov.payment ? '' : 'none';
+                $('geo-override').style.display = ov.geo_restriction ? '' : 'none';
+                $('gl-override').style.display = ov.geo_lookup ? '' : 'none';
+                loadPayChannels(d);
             } catch (e) { toast('加载失败: ' + e.message, 'error'); }
         }
 
@@ -352,6 +605,196 @@
                     email: $('ba-email').checked
                 });
                 toast('余额预警设置已保存，即时生效', 'ok');
+                load();
+            } catch (e) { toast('保存失败: ' + e.message, 'error'); }
+        }
+
+        async function saveOauth() {
+            try {
+                await putSection('oauth', {
+                    grant_ttl_days: parseInt($('oauth-ttl').value || '7', 10),
+                    logo_max_kb: parseInt($('oauth-logo').value || '256', 10),
+                    max_apps_per_user: parseInt($('oauth-max').value || '20', 10),
+                    registration_open: $('oauth-registration').checked
+                });
+                toast('OAuth 设置已保存，即时生效', 'ok');
+                load();
+            } catch (e) { toast('保存失败: ' + e.message, 'error'); }
+        }
+
+        async function saveMediaPricing() {
+            try {
+                await putSection('media_pricing', {
+                    image_per_unit: parseFloat($('mp-image').value || '0'),
+                    audio_per_kb: parseFloat($('mp-audio').value || '0'),
+                    video_per_unit: parseFloat($('mp-video').value || '0'),
+                    rerank_per_doc: parseFloat($('mp-rerank').value || '0')
+                });
+                toast('计价设置已保存，即时生效', 'ok');
+                load();
+            } catch (e) { toast('保存失败: ' + e.message, 'error'); }
+        }
+
+        async function saveRouting() {
+            try {
+                await putSection('routing', {
+                    affinity_ttl_seconds: parseInt($('rtn-ttl').value || '300', 10),
+                    cooldown_max_seconds: parseInt($('rtn-cooldown').value || '3600', 10)
+                });
+                toast('调度设置已保存，即时生效', 'ok');
+                load();
+            } catch (e) { toast('保存失败: ' + e.message, 'error'); }
+        }
+
+        async function saveGatewayPolicy() {
+            try {
+                await putSection('gateway_policy', {
+                    default_locale: $('gp-locale').value,
+                    websearch_backend: $('gp-backend').value,
+                    health_detail_internal_only: $('gp-health').checked,
+                    metrics_allow_private: $('gp-metrics').checked
+                });
+                toast('网关策略已保存，即时生效', 'ok');
+                load();
+            } catch (e) { toast('保存失败: ' + e.message, 'error'); }
+        }
+
+        async function savePlayground() {
+            try {
+                await putSection('playground', {
+                    context_limit: parseInt($('pg-context').value || '0', 10),
+                    msg_max_len: parseInt($('pg-msglen').value || '0', 10)
+                });
+                toast('对话设置已保存，即时生效', 'ok');
+                load();
+            } catch (e) { toast('保存失败: ' + e.message, 'error'); }
+        }
+
+        async function saveClusterWeights() {
+            try {
+                await putSection('cluster_weights', {
+                    cpu: parseFloat($('cw-cpu').value || '0'),
+                    mem: parseFloat($('cw-mem').value || '0'),
+                    conn: parseFloat($('cw-conn').value || '0')
+                });
+                toast('权重设置已保存，即时生效', 'ok');
+                load();
+            } catch (e) { toast('保存失败: ' + e.message, 'error'); }
+        }
+
+        async function savePayment() {
+            try {
+                await putSection('payment', {
+                    enabled: $('pay-enabled').checked,
+                    callback_base: $('pay-callback').value.trim()
+                });
+                toast('支付设置已保存，即时生效', 'ok');
+                load();
+            } catch (e) { toast('保存失败: ' + e.message, 'error'); }
+        }
+
+        // ---------- 支付渠道明细：渲染 + 加载 + 保存（保存即时生效） ----------
+        var PAY_CHS = [
+            { id: 'epay', label: '易支付', fields: [
+                ['api_url', '网关地址', 'str', 'https://pay.example.com'],
+                ['pid', '商户 ID', 'str', ''],
+                ['key', '商户密钥', 'secret', ''],
+                ['channel', '支付渠道', 'sel', ['alipay', 'wxpay', 'qqpay']],
+                ['api_type', '下单方式', 'sel', ['submit', 'mapi']]
+            ]},
+            { id: 'wechatpay', label: '微信支付 (v2)', fields: [
+                ['appid', 'AppID', 'str', ''],
+                ['mch_id', '商户号', 'str', ''],
+                ['api_key', 'APIv2 密钥', 'secret', ''],
+                ['trade_type', '下单类型', 'sel', ['native', 'mweb']]
+            ]},
+            { id: 'alipay', label: '支付宝', fields: [
+                ['app_id', '应用 ID', 'str', ''],
+                ['private_key', '应用私钥', 'secret', ''],
+                ['alipay_public_key', '支付宝公钥', 'secret', ''],
+                ['mode', '运行模式', 'sel', ['production', 'sandbox']]
+            ]},
+            { id: 'stripe', label: 'Stripe', fields: [
+                ['secret_key', 'Secret Key', 'secret', ''],
+                ['webhook_secret', 'Webhook Secret', 'secret', ''],
+                ['currency', '币种', 'str', 'cny']
+            ]},
+            { id: 'paypal', label: 'PayPal', fields: [
+                ['client_id', 'Client ID', 'str', ''],
+                ['client_secret', 'Client Secret', 'secret', ''],
+                ['webhook_id', 'Webhook ID', 'secret', ''],
+                ['mode', '运行模式', 'sel', ['live', 'sandbox']],
+                ['currency', '币种', 'str', 'USD']
+            ]}
+        ];
+
+        function renderPayChannels() {
+            var host = $('pay-channels');
+            var html = '';
+            PAY_CHS.forEach(function (c) {
+                html += '<div style="margin-top:16px;padding-top:12px;border-top:1px dashed #e5e7eb;">';
+                html += '<h4 style="margin:0 0 8px;">' + c.label +
+                    '<span id="pm-' + c.id + '-override" style="display:none;margin-left:8px;" class="badge badge-warn">已由 WebUI 覆盖</span></h4>';
+                html += '<div class="form-row"><label>启用渠道</label>' +
+                    '<label class="switch"><input type="checkbox" id="pm-' + c.id + '-enabled"><span class="slider"></span></label></div>';
+                c.fields.forEach(function (f) {
+                    var name = f[0], label = f[1], kind = f[2], extra = f[3];
+                    var fid = 'pm-' + c.id + '-' + name;
+                    if (kind === 'sel') {
+                        var opts = extra.map(function (o) {
+                            return '<option value="' + o + '">' + o + '</option>';
+                        }).join('');
+                        html += '<div class="form-row"><label>' + label + '</label>' +
+                            '<select id="' + fid + '" style="padding:8px 12px;font-size:14px;border:1px solid #e5e7eb;border-radius:8px;">' + opts + '</select></div>';
+                    } else if (kind === 'secret') {
+                        html += '<div class="form-row"><label>' + label + '</label>' +
+                            '<input type="password" id="' + fid + '" autocomplete="new-password" placeholder="留空 = 不修改" style="width:320px;"></div>';
+                    } else {
+                        html += '<div class="form-row"><label>' + label + '</label>' +
+                            '<input type="text" id="' + fid + '" maxlength="200" placeholder="' + (extra || '') + '" style="width:320px;"></div>';
+                    }
+                });
+                html += '<div class="form-row"><button class="btn btn-primary btn-sm" data-action="savePaymentChannel:' + c.id + '">保存' + c.label + '设置</button></div>';
+                html += '</div>';
+            });
+            host.innerHTML = html;
+        }
+
+        function loadPayChannels(d) {
+            var all = d.payment_methods || {}, ov = d.overridden || {};
+            PAY_CHS.forEach(function (c) {
+                var cfg = all[c.id] || {};
+                var sw = $('pm-' + c.id + '-enabled');
+                if (sw) sw.checked = !!cfg.enabled;
+                c.fields.forEach(function (f) {
+                    var name = f[0], kind = f[2];
+                    var el = $('pm-' + c.id + '-' + name);
+                    if (!el) return;
+                    if (kind === 'sel') el.value = cfg[name] || f[3][0];
+                    else el.value = cfg[name] != null ? cfg[name] : '';
+                });
+                var badge = $('pm-' + c.id + '-override');
+                if (badge) badge.style.display = ov['payment_' + c.id] ? '' : 'none';
+            });
+        }
+
+        async function savePayChannel(ch) {
+            var c = null;
+            for (var i = 0; i < PAY_CHS.length; i++) if (PAY_CHS[i].id === ch) c = PAY_CHS[i];
+            if (!c) return;
+            try {
+                var v = { enabled: $('pm-' + ch + '-enabled').checked };
+                c.fields.forEach(function (f) {
+                    var name = f[0], kind = f[2];
+                    var el = $('pm-' + ch + '-' + name);
+                    if (kind === 'sel') v[name] = el.value;
+                    else if (kind === 'secret') {
+                        var s = (el.value || '').trim();
+                        if (s !== '' && s !== '******') v[name] = s;   // 留空/占位 = 不修改
+                    } else v[name] = el.value.trim();
+                });
+                await putSection('payment_' + ch, v);
+                toast('支付渠道「' + c.label + '」已保存，即时生效', 'ok');
                 load();
             } catch (e) { toast('保存失败: ' + e.message, 'error'); }
         }
@@ -458,8 +901,32 @@
             else if (act === 'saveRetention') saveRetention();
             else if (act === 'saveNapcat') saveNapcat();
             else if (act === 'notifyTest') notifyTest();
+            else if (act.indexOf('savePaymentChannel:') === 0) savePayChannel(act.split(':')[1]);
             else if (act === 'saveTokenBilling') saveTokenBilling();
+            else if (act === 'saveGeoRestriction') saveGeoRestriction();
         });
+
+        async function saveGeoRestriction() {
+            try {
+                await putSection('geo_restriction', {
+                    enabled: $('geo-enabled').checked,
+                    mode: $('geo-mode').value,
+                    unknown: $('geo-unknown').value,
+                    countries: $('geo-countries').value || '',
+                    regions: $('geo-regions').value || '',
+                    cities: $('geo-cities').value || ''
+                });
+                await putSection('geo_lookup', {
+                    enabled: $('gl-enabled').checked,
+                    provider: $('gl-provider').value,
+                    url_template: $('gl-url').value || '',
+                    timeout: parseFloat($('gl-timeout').value || '1.5'),
+                    cache_ttl_hours: parseInt($('gl-cache').value || '24', 10)
+                });
+                toast('地域限制设置已保存，即时生效', 'ok');
+                load();
+            } catch (e) { toast('保存失败: ' + e.message, 'error'); }
+        }
 
         async function saveTokenBilling() {
             try {
@@ -472,6 +939,7 @@
             } catch (e) { toast('保存失败: ' + e.message, 'error'); }
         }
 
+        renderPayChannels();
         load();
     </script>
 </body>

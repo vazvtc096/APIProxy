@@ -206,6 +206,8 @@ class DebugConsoleCommandHandler:
             'cleanup': self.cmd_cleanup,
             'exit': self.cmd_exit,
             'quit': self.cmd_exit,
+            'force_stop': self.cmd_force_stop,
+            'restart': self.cmd_restart,
         }
     
     async def handle(self, command: str) -> str:
@@ -253,6 +255,8 @@ Debug Console 远程控制台 - 最高权限 (SYSTEM/root)
   session kickall <user|uid>   踢掉用户所有会话（支持用户名或UID）
   key refresh             刷新 RSA 密钥对（RSA-2048 + AES-256-GCM 混合加密）
   cleanup                 清理过期会话
+  force_stop confirm      强制结束服务进程（跳过优雅停机，会截断在途请求）
+  restart confirm         强制重启（以相同参数重新拉起，会截断在途请求）
   exit / quit             退出连接
 
 示例:
@@ -923,6 +927,24 @@ TLS 版本:     TLS 1.3
     async def cmd_exit(self, args) -> str:
         """退出"""
         return "__EXIT__"
+
+
+    async def cmd_force_stop(self, args) -> str:
+        """强制结束服务进程（跳过 Hypercorn 优雅停机）。
+
+        与 /api/console/exec 的 force_stop 共用同一个实现，避免两套逻辑漂移：
+        必须带 confirm、退出前手动释放单实例锁、延迟 0.5s 让响应发回客户端。
+        """
+        from .core_debug_console import _debug_console_cmd_force_stop
+        result = _debug_console_cmd_force_stop(None, None, args)
+        return result.get('output', '')
+
+
+    async def cmd_restart(self, args) -> str:
+        """强制重启服务（与运维 Console 共用实现）。"""
+        from .core_debug_console import _debug_console_cmd_restart
+        result = _debug_console_cmd_restart(None, None, args)
+        return result.get('output', '')
 
 
 # ========== Debug Console 服务器 ==========

@@ -6,6 +6,18 @@ import os
 
 from .core_db import async_db_query
 
+# 用量口径：真实 token 优先（上游实测），缺实测时按字符数兜底。
+# usage_logs.input_tokens/output_tokens 本身是**字符数**，直接当 token 会虚高。
+_TK_EXPR = ("COALESCE(real_prompt_tokens, input_tokens)"
+            " + COALESCE(real_completion_tokens, output_tokens)")
+
+
+def _utc_today():
+    """SQL 侧 DATE('now') / CURRENT_TIMESTAMP 按 UTC 归日，Python 日期轴必须同步，
+    否则 UTC 0 点到本地 8 点之间（如 GMT+8 的凌晨）当天数据会落到前一天的格子里。"""
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).date()
+
 
 async def _usage_daily(user_name: str = '', days: int = 7) -> dict:
     """返回最近 days 天的日期序列与每日 cost/requests/tokens（可选按用户过滤）"""
@@ -21,15 +33,15 @@ async def _usage_daily(user_name: str = '', days: int = 7) -> dict:
         SELECT DATE(created_at) as date,
                COALESCE(SUM(cost), 0) as cost,
                COUNT(*) as requests,
-               COALESCE(SUM(total_tokens), 0) as tokens
+               COALESCE(SUM({_TK_EXPR}), 0) as tokens
         FROM usage_logs
         {where}
         GROUP BY DATE(created_at) ORDER BY date ASC
     """
     rows = await async_db_query(sql, tuple(args)) or []
     data_map = {r['date']: r for r in rows}
-    from datetime import datetime, timedelta
-    end = datetime.now().date()
+    from datetime import timedelta
+    end = _utc_today()
     dates, costs, requests, tokens = [], [], [], []
     for i in range(days - 1, -1, -1):
         d = (end - timedelta(days=i)).strftime('%Y-%m-%d')
@@ -62,14 +74,14 @@ async def _usage_daily_by_model(user_name: str = '', days: int = 7, top_n: int =
                COALESCE(model, '未知模型') as model,
                COALESCE(SUM(cost), 0) as cost,
                COUNT(*) as requests,
-               COALESCE(SUM(total_tokens), 0) as tokens
+               COALESCE(SUM({_TK_EXPR}), 0) as tokens
         FROM usage_logs
         {where}
         GROUP BY DATE(created_at), model
     """
     rows = await async_db_query(sql, tuple(args)) or []
-    from datetime import datetime, timedelta
-    end = datetime.now().date()
+    from datetime import timedelta
+    end = _utc_today()
 
     # 模型按区间总费用排序取 top_n；超出部分合并为 '其他'
     totals: dict = {}

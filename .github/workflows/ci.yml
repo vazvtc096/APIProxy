@@ -33,9 +33,13 @@ jobs:
       - name: Dependency consistency check
         run: pip check
       - name: Dependency vulnerability scan
+        # P0 加固：由「恒绿（|| true）」改为「阻断」——任何已知漏洞都会使构建失败。
+        # --strict 同时让依赖解析错误也失败，避免静默跳过未解析的包。
+        # 确需接受某个漏洞时，显式追加 `--ignore-vuln <ID>` 并在 PR 说明理由，
+        # 形成可审计的例外清单（不要退回 || true）。
         run: |
           pip install pip-audit
-          pip-audit -r requirements.txt || true
+          pip-audit -r requirements.txt --strict
 
   java:
     name: Java (Spring Boot sidecar / compile)

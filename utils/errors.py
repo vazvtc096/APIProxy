@@ -69,6 +69,57 @@ class PaymentRequiredError(APIError):
         super().__init__("PAYMENT_REQUIRED", message, 402, details)
 
 
+# ---------------------------------------------------------------------------
+# 计费类业务错误（402 Payment Required）
+#
+# 之所以继承 ValueError 而不是 APIError：任务 worker（core_tasks._user_worker）
+# 只把 ValueError 当作「业务错误」原样透传，其它异常一律脱敏成
+# "Service temporarily unavailable" —— 用 APIError 会让余额不足的提示丢失。
+# 路由层用 error_status(e) 取 http_status，据此返回 402 而不是 400。
+# ---------------------------------------------------------------------------
+
+class InsufficientBalanceError(ValueError):
+    """余额不足（含超支限额被拒）。"""
+
+    code = "insufficient_balance"
+    error_type = "insufficient_quota"
+    http_status = 402
+
+    def __init__(self, message: str = "Insufficient balance"):
+        self.message = message
+        super().__init__(message)
+
+
+class BudgetExceededError(ValueError):
+    """用户级月度消费预算超限。"""
+
+    code = "budget_exceeded"
+    error_type = "insufficient_quota"
+    http_status = 402
+
+    def __init__(self, message: str = "Budget exceeded"):
+        self.message = message
+        super().__init__(message)
+
+
+def error_status(e, default: int = 400) -> int:
+    """从异常上取 HTTP 状态码；未声明的按 default（默认 400）处理。"""
+    st = getattr(e, "http_status", None)
+    return st if isinstance(st, int) and 400 <= st <= 599 else default
+
+
+def error_meta(e) -> dict:
+    """从异常上取机器可读的错误元信息（code/type），无则返回空 dict。"""
+    meta = {}
+    code = getattr(e, "code", None)
+    etype = getattr(e, "error_type", None)
+    if code:
+        meta["code"] = code
+    if etype:
+        meta["type"] = etype
+    return meta
+
+
 def register_error_handlers(app):
     """在 Quart 应用上注册全局错误处理器。"""
 

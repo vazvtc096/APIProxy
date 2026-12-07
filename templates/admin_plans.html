@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="{{ html_lang }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>套餐配置 - 管理员后台</title>
+<link rel="stylesheet" href="/static/fonts/fonts.css">
+<link rel="stylesheet" href="/static/vendor/bootstrap-icons/bootstrap-icons.css">
+<style nonce="{{ csp_nonce }}">
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+         background: #fafafa; color: #1a1a1a; min-height: 100vh; }
+  .main-container { display: flex; padding-top: 64px; min-height: 100vh; }
+  .sidebar { width: 240px; position: fixed; top: 64px; bottom: 0; left: 0; z-index: 5;
+             overflow-y: auto; padding: 24px 0; background: #fff; border-right: 1px solid #f0f0f0; }
+  .sidebar-section { margin-bottom: 24px; }
+  .sidebar-section-title { font-size: 11px; font-weight: 600; color: #9ca3af;
+                           text-transform: uppercase; letter-spacing: .5px; padding: 0 20px; margin-bottom: 8px; }
+  .sidebar-item { display: flex; align-items: center; gap: 12px; padding: 10px 20px; font-size: 14px;
+                  color: #666; text-decoration: none; border-left: 3px solid transparent; cursor: pointer; }
+  .sidebar-item:hover { background: #fafafa; color: #1a1a1a; }
+  .sidebar-item.active { background: #f0f2ff; color: #667eea; border-left-color: #667eea; font-weight: 500; }
+  .sidebar-item i { font-size: 18px; width: 20px; text-align: center; }
+  .sidebar-group-body .sidebar-item { padding-left: 24px; }
+  .content { flex: 1; min-width: 0; margin-left: 240px; padding: 32px; }
+  .page-title { font-size: 24px; font-weight: 700; }
+  .page-subtitle { font-size: 14px; color: #666; margin-top: 4px; margin-bottom: 24px; }
+  .card { background: #fff; border-radius: 16px; padding: 24px; box-shadow: 0 1px 3px rgba(0,0,0,.05); }
+  .btn { padding: 9px 16px; font-size: 13px; font-weight: 500; border-radius: 9px; cursor: pointer;
+         border: none; display: inline-flex; align-items: center; gap: 6px; }
+  .btn-primary { background: linear-gradient(135deg, #667eea, #764ba2); color: #fff; }
+  .btn-ghost { background: #f5f5f5; color: #333; }
+  .btn-danger { background: #fef2f2; color: #dc2626; }
+  .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
+  .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; padding: 12px; font-size: 12px; color: #666; background: #fafafa;
+       border-bottom: 1px solid #f0f0f0; }
+  td { padding: 12px; font-size: 13px; border-bottom: 1px solid #f0f0f0; }
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; }
+  .badge-ok { background: #f0fdf4; color: #16a34a; }
+  .badge-off { background: #f5f5f5; color: #9ca3af; }
+  .empty { text-align: center; color: #9ca3af; padding: 30px; font-size: 14px; }
+  .toast { position: fixed; top: 80px; right: 24px; background: #1a1a1a; color: #fff;
+           padding: 12px 20px; border-radius: 10px; font-size: 14px; opacity: 0; transform: translateY(-10px);
+           transition: all .25s; z-index: 200; }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.ok { background: #16a34a; }
+  .toast.error { background: #dc2626; }
+  .mask { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center;
+          justify-content: center; padding: 20px; background: rgba(8,12,24,.55); }
+  .mask[hidden] { display: none; }
+  .box { width: 100%; max-width: 520px; max-height: 86vh; overflow: auto; background: #fff;
+         border-radius: 16px; padding: 22px; }
+  .box h2 { font-size: 17px; margin-bottom: 14px; }
+  .field { display: block; margin-bottom: 12px; }
+  .field span { display: block; font-size: 12px; font-weight: 600; color: #444; margin-bottom: 5px; }
+  .field input, .field textarea { width: 100%; padding: 9px 11px; font-size: 13px;
+                                  border: 1px solid #e5e7eb; border-radius: 8px; outline: none;
+                                  font-family: inherit; }
+  .field input:focus, .field textarea:focus { border-color: #667eea; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #555; margin-bottom: 12px; }
+  .err { padding: 9px 12px; margin-bottom: 12px; font-size: 13px; color: #dc2626;
+         background: #fef2f2; border-radius: 8px; }
+  .actions { display: flex; gap: 10px; margin-top: 8px; }
+  .actions .btn { flex: 1; justify-content: center; }
+  @media (max-width: 900px) {
+    .sidebar { display: none !important; }
+    .content { margin-left: 0; padding: 20px; }
+    .grid2 { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+{% include "_navbar_css.html" %}
+{% include "_navbar.html" %}
+<div class="main-container">
+  {% with active_page = 'plans_admin' %}
+  {% include "_sidebar.html" %}
+  {% endwith %}
+  <main class="content">
+    <div class="page-title">套餐配置</div>
+    <div class="page-subtitle">管理订阅套餐的价格、周期与赠送额度。下架只停止新订阅，已有订阅不受影响；赠送额度扣费时优先使用，退款只退额度不退余额。</div>
+    <div class="card">
+      <div class="head">
+        <strong>全部套餐</strong>
+        <button class="btn btn-primary" id="btn-add" type="button">新建套餐</button>
+      </div>
+      <div id="err" class="err" hidden></div>
+      <table>
+        <thead><tr>
+          <th>标识</th><th>名称</th><th>价格</th><th>周期</th><th>赠送额度</th><th>状态</th><th>操作</th>
+        </tr></thead>
+        <tbody id="rows"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+  </main>
+</div>
+
+<div class="mask" id="modal" hidden>
+  <div class="box">
+    <h2 id="modal-title">新建套餐</h2>
+    <div id="modal-err" class="err" hidden></div>
+    <label class="field"><span>套餐标识（必填，创建后不可改）</span><input type="text" id="f-id" maxlength="64" placeholder="pro_monthly"></label>
+    <label class="field"><span>套餐名称（必填）</span><input type="text" id="f-name" maxlength="64"></label>
+    <label class="field"><span>简介</span><input type="text" id="f-desc" maxlength="200"></label>
+    <div class="grid2">
+      <label class="field"><span>价格（¥）</span><input type="number" id="f-price" min="0" step="0.01" value="0"></label>
+      <label class="field"><span>周期（天）</span><input type="number" id="f-days" min="1" max="3650" value="30"></label>
+      <label class="field"><span>每周期赠送额度（¥）</span><input type="number" id="f-quota" min="0" step="0.01" value="0"></label>
+    </div>
+    <label class="field"><span>权益（逗号分隔）</span><input type="text" id="f-features" placeholder="更高优先级, 更长上下文"></label>
+    <label class="check"><input type="checkbox" id="f-active" checked><span>上架（可新订阅）</span></label>
+    <div class="actions">
+      <button class="btn btn-ghost" id="btn-cancel" type="button">取消</button>
+      <button class="btn btn-primary" id="btn-save" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<script nonce="{{ csp_nonce }}">
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  let editing = null;
+
+  function toast(msg, ok) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.className = 'toast show ' + (ok ? 'ok' : 'error');
+    setTimeout(() => { t.className = 'toast'; }, 2600);
+  }
+  function setErr(msg) {
+    const box = $('modal-err');
+    box.textContent = msg; box.hidden = !msg;
+  }
+  async function api(url, opts) {
+    const res = await fetch(url, opts || {});
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* ignore */ }
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    return data;
+  }
+  function cell(row, text) {
+    const td = document.createElement('td');
+    td.textContent = text == null || text === '' ? '-' : String(text);
+    row.appendChild(td);
+    return td;
+  }
+  function actionBtn(label, cls, fn) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn btn-sm ' + cls; b.textContent = label;
+    b.addEventListener('click', fn);
+    return b;
+  }
+  function money(v) { return '¥' + Number(v || 0).toFixed(2); }
+
+  async function load() {
+    const body = $('rows');
+    body.textContent = '';
+    try {
+      const data = await api('/api/admin/plans');
+      const list = data.plans || [];
+      if (!list.length) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 7; td.className = 'empty'; td.textContent = '还没有套餐';
+        tr.appendChild(td); body.appendChild(tr);
+        return;
+      }
+      list.forEach(p => {
+        const tr = document.createElement('tr');
+        cell(tr, p.id);
+        cell(tr, p.name);
+        cell(tr, money(p.price));
+        cell(tr, (p.period_days || 0) + ' 天');
+        cell(tr, money(p.quota));
+        const st = cell(tr, '');
+        const badge = document.createElement('span');
+        badge.className = 'badge ' + (p.active ? 'badge-ok' : 'badge-off');
+        badge.textContent = p.active ? '已上架' : '已下架';
+        st.textContent = ''; st.appendChild(badge);
+        const act = cell(tr, '');
+        act.textContent = '';
+        act.appendChild(actionBtn('编辑', 'btn-ghost', () => open(p)));
+        if (p.active) {
+          act.appendChild(actionBtn('下架', 'btn-danger', async () => {
+            if (!confirm('下架后不能再新订阅，已有订阅不受影响。确定继续？')) return;
+            try {
+              await api('/api/admin/plans/' + encodeURIComponent(p.id), { method: 'DELETE' });
+              toast('已下架', true); load();
+            } catch (e) { toast(e.message, false); }
+          }));
+        } else {
+          act.appendChild(actionBtn('上架', 'btn-ghost', async () => {
+            try {
+              await api('/api/admin/plans/' + encodeURIComponent(p.id), {
+                method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ active: true })
+              });
+              toast('已上架', true); load();
+            } catch (e) { toast(e.message, false); }
+          }));
+        }
+        body.appendChild(tr);
+      });
+    } catch (e) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 7; td.className = 'empty'; td.textContent = '加载失败：' + e.message;
+      tr.appendChild(td); body.appendChild(tr);
+    }
+  }
+
+  function open(p) {
+    editing = p || null;
+    setErr('');
+    $('modal-title').textContent = p ? '编辑套餐' : '新建套餐';
+    $('f-id').value = p ? p.id : '';
+    $('f-id').disabled = !!p;
+    $('f-name').value = p ? (p.name || '') : '';
+    $('f-desc').value = p ? (p.description || '') : '';
+    $('f-price').value = p ? (p.price || 0) : 0;
+    $('f-days').value = p ? (p.period_days || 30) : 30;
+    $('f-quota').value = p ? (p.quota || 0) : 0;
+    const feats = Array.isArray(p && p.features) ? p.features : [];
+    $('f-features').value = feats.join(', ');
+    $('f-active').checked = p ? !!p.active : true;
+    $('modal').hidden = false;
+  }
+  function close() { $('modal').hidden = true; editing = null; }
+
+  async function save() {
+    const features = $('f-features').value.split(',').map(s => s.trim()).filter(Boolean);
+    const payload = {
+      name: $('f-name').value.trim(),
+      description: $('f-desc').value.trim(),
+      price: parseFloat($('f-price').value || '0'),
+      period_days: parseInt($('f-days').value || '30', 10),
+      quota: parseFloat($('f-quota').value || '0'),
+      features: features,
+      active: $('f-active').checked
+    };
+    if (!payload.name) { setErr('请填写套餐名称'); return; }
+    const method = editing ? 'PUT' : 'POST';
+    const url = editing
+      ? '/api/admin/plans/' + encodeURIComponent(editing.id)
+      : '/api/admin/plans';
+    if (!editing) {
+      payload.id = $('f-id').value.trim();
+      if (!payload.id) { setErr('请填写套餐标识'); return; }
+    }
+    $('btn-save').disabled = true;
+    try {
+      await api(url, { method, headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload) });
+      close(); toast('已保存', true); load();
+    } catch (e) { setErr('保存失败：' + e.message); }
+    finally { $('btn-save').disabled = false; }
+  }
+
+  $('btn-add').addEventListener('click', () => open(null));
+  $('btn-cancel').addEventListener('click', close);
+  $('btn-save').addEventListener('click', save);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  load();
+})();
+</script>
+</body>
+</html>

@@ -121,6 +121,30 @@ def _bump(key, n=1):
         _stats[key] += n
 
 
+# TLS 上下文单例：创建 + load_cert_chain 约 7.6ms/次，绝不能每连接重建。
+# 用证书 mtime 做失效判定：证书轮换（替换文件）后，下一次连接自动重载，无需重启。
+_ctx_lock = threading.Lock()
+_ctx_cache = None
+_ctx_mtime = None
+
+
+def _get_ssl_context():
+    global _ctx_cache, _ctx_mtime
+    try:
+        m = max(os.path.getmtime(CERT_FILE), os.path.getmtime(KEY_FILE))
+    except OSError:
+        m = None
+    with _ctx_lock:
+        if _ctx_cache is not None and m == _ctx_mtime:
+            return _ctx_cache
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.set_alpn_protocols(["http/1.1"])
+        ctx.load_cert_chain(CERT_FILE, KEY_FILE)
+        _ctx_cache, _ctx_mtime = ctx, m
+        return ctx
+
+
 def _normalize_ip(peer_ip: str) -> str:
     """IPv4-mapped IPv6 地址（::ffff:a.b.c.d）归一化回 IPv4。
 
@@ -438,12 +462,8 @@ def handle_conn(sock: socket.socket, addr):
             return
         ja3_str, ja3_hash, sni = parsed
 
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        ctx.set_alpn_protocols(["http/1.1"])
-        ctx.load_cert_chain(CERT_FILE, KEY_FILE)
         sock.settimeout(IDLE_TIMEOUT)
-        tls_sock = ctx.wrap_socket(sock, server_side=True)
+        tls_sock = _get_ssl_context().wrap_socket(sock, server_side=True)
         cbuf = ConnBuf(tls_sock)
 
         while True:

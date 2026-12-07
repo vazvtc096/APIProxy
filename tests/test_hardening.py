@@ -155,9 +155,10 @@ def test_dynamic_register_clamps_sensitive_scopes():
     scopes = set(resp["scope"].split())
     for bad in oauth.SENSITIVE_SCOPES:
         assert bad not in scopes, bad
+    assert "debug_console" not in scopes  # Console 权限绝不经 OAuth 授予
     assert "api" in scopes and "profile" in scopes
-    # 落库的 scopes 参数同样不含高危项
-    stored_scopes = captured["args"][-3]
+    # 落库的 scopes 参数同样不含高危项（参数顺序见 oauth.register_client 的 INSERT）
+    stored_scopes = captured["args"][6]
     for bad in oauth.SENSITIVE_SCOPES:
         assert bad not in stored_scopes
 

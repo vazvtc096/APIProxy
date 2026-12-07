@@ -11,6 +11,7 @@ from .. import configs
 from ..constants import CHAR_PRICE_LOOKUP, UNEXCEPT_CHAR, MONEY_PER_MILLION_TOKENS, UNEXCEPT_MODEL, MAX_OVERDRAFT
 from ..cloudflare import get_client_ip as _cf_get_client_ip
 from .. import waf as _waf
+from ..utils.errors import error_status, error_meta
 
 chat_proxy_bp = Blueprint('chat_proxy', __name__)
 
@@ -235,18 +236,30 @@ async def api_pricing_current():
 
 
 def _extract_delta_text(chunk: dict) -> str:
-    """从上游 chunk 里解包增量文本（兼容 delta / message / 非标准结构）。"""
+    """从上游 chunk 里解包增量文本（兼容 delta / message / 非标准结构）。
+
+    双向翻译层产出的 delta.tool_calls 没有正文，这里还原成动作 JSON 文本，
+    供 playground 会话落库（否则工具调用轮次会存成空消息）。
+    """
     try:
         choices = chunk.get('choices') or []
         if not choices:
             return ''
         c0 = choices[0] or {}
         delta = c0.get('delta')
-        if isinstance(delta, dict) and delta.get('content'):
-            return str(delta['content'])
+        if isinstance(delta, dict):
+            if delta.get('content'):
+                return str(delta['content'])
+            if delta.get('tool_calls'):
+                from ..tool_translate import tool_calls_as_text
+                return tool_calls_as_text(delta['tool_calls'])
         msg = c0.get('message')
-        if isinstance(msg, dict) and msg.get('content'):
-            return str(msg['content'])
+        if isinstance(msg, dict):
+            if msg.get('content'):
+                return str(msg['content'])
+            if msg.get('tool_calls'):
+                from ..tool_translate import tool_calls_as_text
+                return tool_calls_as_text(msg['tool_calls'])
         if isinstance(c0.get('text'), str):
             return c0['text']
     except Exception:
@@ -267,7 +280,8 @@ def _extract_reasoning(chunk: dict) -> str:
         return ''
 
 
-async def _dispatch_chat(owner, req_data, apikey_obj, token_str=None, on_done=None):
+async def _dispatch_chat(owner, req_data, apikey_obj, token_str=None, on_done=None,
+                         on_cancel=None, cancel_event=None):
     """chat completions 统一调度核心。
 
     /v1/chat/completions 与 /api/playground/chat 共用此函数，确保封禁校验、模型白名单、
@@ -278,6 +292,9 @@ async def _dispatch_chat(owner, req_data, apikey_obj, token_str=None, on_done=No
     apikey_obj:   带 .owner / .oauth 的命名空间对象，传给 task_manager 做扣费
     token_str:    原始 Bearer token（仅 APIKey 路径用于令牌策略；OAuth/session 传 None）
     on_done:      流式结束时回调 (acc_text) -> 可选额外 SSE 字符串；用于 playground 落库
+    on_cancel:    流式被打断时回调 (partial_text)；用于 playground 落库已生成的部分
+    cancel_event: 可注入的中断事件（playground 的「停止」按钮用它主动置位）；
+                  不传则内部新建，仅靠客户端断开触发
 
     返回 dict:
       stream=True  -> {'stream': True,  'status': 200, 'response': <SSE Response>, 'result': None, 'error': None}
@@ -316,37 +333,66 @@ async def _dispatch_chat(owner, req_data, apikey_obj, token_str=None, on_done=No
 
     if _is_stream:
         chunk_queue = asyncio.Queue()
+        # 中断通道：调用方可注入（playground 的「停止」按钮）；否则内部新建，
+        # 由「客户端断开 -> 响应生成器被关闭」触发，这就是 OpenAI/Anthropic
+        # 兼容协议里中断流式生成的标准方式（没有独立的 cancel 端点）。
+        if cancel_event is None:
+            cancel_event = asyncio.Event()
         task_data = {'stream': True, 'chunk_queue': chunk_queue, 'apikey_obj': apikey_obj,
-                     'req_data': req_data, 'price_multiplier': _mult, 'key_hash': _key_hash}
+                     'req_data': req_data, 'price_multiplier': _mult, 'key_hash': _key_hash,
+                     'cancel_event': cancel_event, 'on_cancel': on_cancel}
         await queue.put(task_data)
 
         async def generate():
             acc = ''
             reasoning = ''
             keepalive_timeout = 15
-            while True:
-                try:
-                    chunk_type, chunk_data = await asyncio.wait_for(chunk_queue.get(), timeout=keepalive_timeout)
-                except asyncio.TimeoutError:
-                    yield ": ping\n\n"
-                    continue
-                if chunk_type == 'done':
-                    if on_done:
-                        try:
-                            extra = await on_done(acc or reasoning)
-                            if extra:
-                                yield extra
-                        except Exception as e:
-                            logging.error(f"_dispatch_chat on_done failed: {e}")
-                    yield "data: [DONE]\n\n"
-                    break
-                elif chunk_type == 'error':
-                    yield f"data: {json.dumps({'error': chunk_data})}\n\n"
-                    break
-                elif chunk_type == 'data':
-                    yield f"data: {json.dumps(chunk_data)}\n\n"
-                    acc += _extract_delta_text(chunk_data)
-                    reasoning += _extract_reasoning(chunk_data)
+            finished = False
+            try:
+                while True:
+                    try:
+                        chunk_type, chunk_data = await asyncio.wait_for(chunk_queue.get(), timeout=keepalive_timeout)
+                    except asyncio.TimeoutError:
+                        yield ": ping\n\n"
+                        continue
+                    if chunk_type == 'done':
+                        finished = True
+                        if on_done:
+                            try:
+                                extra = await on_done(acc or reasoning)
+                                if extra:
+                                    yield extra
+                            except Exception as e:
+                                logging.error(f"_dispatch_chat on_done failed: {e}")
+                        yield "data: [DONE]\n\n"
+                        break
+                    elif chunk_type == 'cancelled':
+                        # 上游被主动打断（用户点「停止」）：仍按 OpenAI 规范补 [DONE]，
+                        # 让客户端干净收尾（协议里没有「被用户中断」这个事件，
+                        # 视觉上的「已停止」由调用方自己标记）。
+                        finished = True
+                        yield "data: [DONE]\n\n"
+                        break
+                    elif chunk_type == 'error':
+                        finished = True
+                        if isinstance(chunk_data, dict):
+                            payload = {'error': chunk_data.get('message') or 'error'}
+                            for k in ('code', 'type', 'status'):
+                                if chunk_data.get(k):
+                                    payload[k] = chunk_data[k]
+                        else:
+                            payload = {'error': chunk_data}
+                        yield f"data: {json.dumps(payload)}\n\n"
+                        break
+                    elif chunk_type == 'data':
+                        yield f"data: {json.dumps(chunk_data)}\n\n"
+                        acc += _extract_delta_text(chunk_data)
+                        reasoning += _extract_reasoning(chunk_data)
+            finally:
+                # 客户端断开 / 被取消：通知 worker 立刻关闭上游，停止计费增长。
+                # 这里只做同步置位（生成器 close 时不能 await）。
+                if not finished:
+                    cancel_event.set()
 
         return {'stream': True, 'status': 200,
                 'response': Response(generate(), mimetype='text/event-stream'),
@@ -360,7 +406,9 @@ async def _dispatch_chat(owner, req_data, apikey_obj, token_str=None, on_done=No
         result = await future
         return {'stream': False, 'status': 200, 'response': None, 'result': result, 'error': None}
     except ValueError as e:
-        return {'stream': False, 'status': 400, 'response': None, 'result': None, 'error': {'error': str(e)}}
+        # 业务错误：余额不足/预算超限按 402 返回，其余参数类错误仍为 400
+        return {'stream': False, 'status': error_status(e), 'response': None, 'result': None,
+                'error': {'error': str(e), **error_meta(e)}}
     except Exception as e:
         logging.error(f"Chat API error for user {owner}: {e}")
         return {'stream': False, 'status': 500, 'response': None, 'result': None,
@@ -494,10 +542,13 @@ async def responses_api():
     queue = await task_manager.get_queue(owner)
 
     if is_stream:
+        # 中断通道：客户端断开 SSE 即中断（标准语义），worker 据此关闭上游。
+        cancel_event = asyncio.Event()
         chunk_queue = asyncio.Queue()
         task_data = {'stream': True, 'chunk_queue': chunk_queue,
                      'apikey_obj': api_key_obj, 'req_data': req_data,
-                     'price_multiplier': _mult, 'key_hash': _key_hash}
+                     'price_multiplier': _mult, 'key_hash': _key_hash,
+                     'cancel_event': cancel_event}
         await queue.put(task_data)
 
         resp_id = 'resp_' + secrets.token_hex(12)
@@ -510,46 +561,74 @@ async def responses_api():
 
         async def generate():
             keepalive_timeout = 15
-            yield _sse_response_event('response.created', _skeleton('in_progress'))
-            yield _sse_response_event('response.in_progress', _skeleton('in_progress'))
-            yield _sse_response_event('response.output_item.added', {
-                'output_index': 0,
-                'item': {'id': msg_id, 'type': 'message', 'status': 'in_progress',
-                         'role': 'assistant', 'content': []}})
-            yield _sse_response_event('response.content_part.added', {
-                'item_id': msg_id, 'output_index': 0, 'content_index': 0,
-                'part': {'type': 'output_text', 'text': ''}})
-            text = ''
-            while True:
-                try:
-                    ctype, cdata = await asyncio.wait_for(chunk_queue.get(), timeout=keepalive_timeout)
-                except asyncio.TimeoutError:
-                    yield ": ping\n\n"
-                    continue
-                if ctype == 'done':
-                    break
-                if ctype == 'error':
-                    yield _sse_response_event('response.failed', {'response': _skeleton('failed')})
-                    return
-                # chat.completions chunk
-                chunk = cdata or {}
-                delta = ((chunk.get('choices') or [{}])[0] or {}).get('delta', {})
-                d = delta.get('content')
-                if d:
-                    text += d
-                    yield _sse_response_event('response.output_text.delta', {
-                        'item_id': msg_id, 'output_index': 0, 'content_index': 0, 'delta': d})
-            final_item = {'id': msg_id, 'type': 'message', 'status': 'completed',
-                          'role': 'assistant',
-                          'content': [{'type': 'output_text', 'text': text, 'annotations': []}]}
-            yield _sse_response_event('response.output_text.done', {
-                'item_id': msg_id, 'output_index': 0, 'content_index': 0, 'text': text})
-            yield _sse_response_event('response.output_item.done',
-                                     {'output_index': 0, 'item': final_item})
-            yield _sse_response_event('response.completed', {
-                'response': {'id': resp_id, 'object': 'response', 'created_at': created,
-                             'status': 'completed', 'model': model, 'output': [final_item],
-                             'usage': None}})
+            finished = False
+            try:
+                yield _sse_response_event('response.created', _skeleton('in_progress'))
+                yield _sse_response_event('response.in_progress', _skeleton('in_progress'))
+                yield _sse_response_event('response.output_item.added', {
+                    'output_index': 0,
+                    'item': {'id': msg_id, 'type': 'message', 'status': 'in_progress',
+                             'role': 'assistant', 'content': []}})
+                yield _sse_response_event('response.content_part.added', {
+                    'item_id': msg_id, 'output_index': 0, 'content_index': 0,
+                    'part': {'type': 'output_text', 'text': ''}})
+                text = ''
+                tool_items = []
+                while True:
+                    try:
+                        ctype, cdata = await asyncio.wait_for(chunk_queue.get(), timeout=keepalive_timeout)
+                    except asyncio.TimeoutError:
+                        yield ": ping\n\n"
+                        continue
+                    if ctype == 'done':
+                        break
+                    if ctype == 'cancelled':
+                        # 被打断：以 incomplete 收尾（Responses 协议内的「未完整」状态）
+                        finished = True
+                        yield _sse_response_event('response.incomplete', {
+                            'response': _skeleton('incomplete')})
+                        return
+                    if ctype == 'error':
+                        finished = True
+                        yield _sse_response_event('response.failed', {'response': _skeleton('failed')})
+                        return
+                    # chat.completions chunk
+                    chunk = cdata or {}
+                    delta = ((chunk.get('choices') or [{}])[0] or {}).get('delta', {})
+                    d = delta.get('content')
+                    if d:
+                        text += d
+                        yield _sse_response_event('response.output_text.delta', {
+                            'item_id': msg_id, 'output_index': 0, 'content_index': 0, 'delta': d})
+                    # 双向翻译层产出的工具调用：映射为 Responses function_call 输出项
+                    for tc in (delta.get('tool_calls') or []):
+                        if not isinstance(tc, dict):
+                            continue
+                        fn = tc.get('function') or {}
+                        item_id = 'fc_' + secrets.token_hex(8)
+                        tool_items.append({
+                            'id': item_id, 'type': 'function_call', 'status': 'completed',
+                            'call_id': tc.get('id') or item_id,
+                            'name': fn.get('name') or '',
+                            'arguments': fn.get('arguments') or '{}'})
+                        yield _sse_response_event('response.output_item.added', {
+                            'output_index': len(tool_items), 'item': tool_items[-1]})
+                final_item = {'id': msg_id, 'type': 'message', 'status': 'completed',
+                              'role': 'assistant',
+                              'content': [{'type': 'output_text', 'text': text, 'annotations': []}]}
+                yield _sse_response_event('response.output_text.done', {
+                    'item_id': msg_id, 'output_index': 0, 'content_index': 0, 'text': text})
+                yield _sse_response_event('response.output_item.done',
+                                         {'output_index': 0, 'item': final_item})
+                yield _sse_response_event('response.completed', {
+                    'response': {'id': resp_id, 'object': 'response', 'created_at': created,
+                                 'status': 'completed', 'model': model,
+                                 'output': [final_item] + tool_items,
+                                 'usage': None}})
+                finished = True
+            finally:
+                if not finished:
+                    cancel_event.set()
 
         return Response(generate(), mimetype='text/event-stream')
     else:
@@ -562,7 +641,7 @@ async def responses_api():
             result = await future
             return jsonify(_chat_to_responses(result, model)), 200
         except ValueError as e:
-            return jsonify({'error': str(e)}), 400
+            return jsonify({'error': str(e), **error_meta(e)}), error_status(e)
         except Exception as e:
             logging.error(f"Responses API error for user {owner}: {e}")
             return jsonify({'error': 'Service temporarily unavailable, please try again later'}), 500
@@ -642,15 +721,13 @@ async def billing_subscription():
     if not rows:
         return jsonify({'error': 'user not found'}), 404
     balence = float(rows[0]['balence'] or 0.0)
-    # 订阅额度（迁移 0011）：优先于余额消耗的可消费额度，计入可用总额，
-    # 否则第三方客户端会低估订阅用户的剩余额度。
+    # 订阅额度（迁移 0011）：多套餐并存时按「总额度池」合计，
+    # 否则第三方客户端会低估订阅用户的剩余额度（旧实现只取一条订阅）。
     sub_left = 0.0
     try:
         from .. import subscription as _sub
-        _sub_row = await _sub.get_active_subscription(owner)
-        if _sub_row:
-            sub_left = max(0.0, float(_sub_row.get('quota_granted') or 0.0)
-                           - float(_sub_row.get('quota_used') or 0.0))
+        _pool = await _sub.get_quota_pool(owner)
+        sub_left = float(_pool.get('left') or 0.0)
     except Exception as e:
         logging.warning(f"billing subscription quota lookup failed: {e}")
     limit = balence + float(rows[0]['max_overdraft'] or 0.0) + sub_left
@@ -698,6 +775,51 @@ async def billing_usage():
     total = float((rows[0] or {}).get('total') or 0.0) if rows else 0.0
     return jsonify({'object': 'list', 'total_usage': round(total * 100, 2),
                     'daily_costs': []}), 200
+
+
+@chat_proxy_bp.route('/v1/balance', methods=['GET'])
+@chat_proxy_bp.route('/api/user/balance', methods=['GET'])
+async def api_balance():
+    """凭 API Key 查询账户余额（Authorization: Bearer sk-...）。
+
+    与 OpenAI 的 billing 端点不同，这里直接返回「货币余额」语义，便于客户端/脚本
+    直接用 key 自查余额。同时返回可用额度（余额 + 超支 + 订阅剩余）与令牌级额度。
+    """
+    owner, key_hash = await _billing_auth()
+    if not owner:
+        return jsonify({'error': 'Invalid API key or OAuth access token'}), 401
+
+    rows = await async_db_query(
+        "SELECT balence, max_overdraft FROM users WHERE user_name = ?", (owner,))
+    if not rows:
+        return jsonify({'error': 'user not found'}), 404
+    balence = float(rows[0]['balence'] or 0.0)
+    overdraft = float(rows[0]['max_overdraft'] or 0.0)
+
+    sub_left = 0.0
+    sub_count = 0
+    try:
+        from .. import subscription as _sub
+        _pool = await _sub.get_quota_pool(owner)
+        sub_left = float(_pool.get('left') or 0.0)
+        sub_count = int(_pool.get('count') or 0)
+    except Exception as e:
+        logging.warning(f"balance subscription lookup failed: {e}")
+
+    resp = {
+        'object': 'balance',
+        'currency': 'CNY',
+        'balance': round(balence, 2),
+        'max_overdraft': round(overdraft, 2),
+        'subscription_remaining': round(sub_left, 2),
+        'active_subscriptions': sub_count,
+        'available': round(balence + overdraft + sub_left, 2),
+    }
+    tq = _token_quota_remaining(key_hash)
+    if tq is not None:
+        remaining, used = tq
+        resp['token_quota'] = {'remaining': round(remaining, 2), 'used': round(used, 2)}
+    return jsonify(resp), 200
 
 
 @chat_proxy_bp.route('/api/usage/token', methods=['GET'])

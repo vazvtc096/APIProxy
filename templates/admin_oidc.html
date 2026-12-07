@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="{{ html_lang }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>外部登录（OIDC） - 管理员后台</title>
+<link rel="stylesheet" href="/static/fonts/fonts.css">
+<link rel="stylesheet" href="/static/vendor/bootstrap-icons/bootstrap-icons.css">
+<style nonce="{{ csp_nonce }}">
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+         background: #fafafa; color: #1a1a1a; min-height: 100vh; }
+  .main-container { display: flex; padding-top: 64px; min-height: 100vh; }
+  .sidebar { width: 240px; position: fixed; top: 64px; bottom: 0; left: 0; z-index: 5;
+             overflow-y: auto; padding: 24px 0; background: #fff; border-right: 1px solid #f0f0f0; }
+  .sidebar-section { margin-bottom: 24px; }
+  .sidebar-section-title { font-size: 11px; font-weight: 600; color: #9ca3af;
+                           text-transform: uppercase; letter-spacing: .5px; padding: 0 20px; margin-bottom: 8px; }
+  .sidebar-item { display: flex; align-items: center; gap: 12px; padding: 10px 20px; font-size: 14px;
+                  color: #666; text-decoration: none; border-left: 3px solid transparent; cursor: pointer; }
+  .sidebar-item:hover { background: #fafafa; color: #1a1a1a; }
+  .sidebar-item.active { background: #f0f2ff; color: #667eea; border-left-color: #667eea; font-weight: 500; }
+  .sidebar-item i { font-size: 18px; width: 20px; text-align: center; }
+  .sidebar-group-body .sidebar-item { padding-left: 24px; }
+  .content { flex: 1; min-width: 0; margin-left: 240px; padding: 32px; }
+  .page-title { font-size: 24px; font-weight: 700; }
+  .page-subtitle { font-size: 14px; color: #666; margin-top: 4px; margin-bottom: 24px; }
+  .card { background: #fff; border-radius: 16px; padding: 24px; box-shadow: 0 1px 3px rgba(0,0,0,.05); }
+  .btn { padding: 9px 16px; font-size: 13px; font-weight: 500; border-radius: 9px; cursor: pointer;
+         border: none; display: inline-flex; align-items: center; gap: 6px; }
+  .btn-primary { background: linear-gradient(135deg, #667eea, #764ba2); color: #fff; }
+  .btn-ghost { background: #f5f5f5; color: #333; }
+  .btn-danger { background: #fef2f2; color: #dc2626; }
+  .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
+  .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; padding: 12px; font-size: 12px; color: #666; background: #fafafa;
+       border-bottom: 1px solid #f0f0f0; }
+  td { padding: 12px; font-size: 13px; border-bottom: 1px solid #f0f0f0; word-break: break-all; }
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; }
+  .badge-ok { background: #f0fdf4; color: #16a34a; }
+  .badge-off { background: #f5f5f5; color: #9ca3af; }
+  .empty { text-align: center; color: #9ca3af; padding: 30px; font-size: 14px; }
+  .toast { position: fixed; top: 80px; right: 24px; background: #1a1a1a; color: #fff;
+           padding: 12px 20px; border-radius: 10px; font-size: 14px; opacity: 0; transform: translateY(-10px);
+           transition: all .25s; z-index: 200; }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.ok { background: #16a34a; }
+  .toast.error { background: #dc2626; }
+  .mask { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center;
+          justify-content: center; padding: 20px; background: rgba(8,12,24,.55); }
+  .mask[hidden] { display: none; }
+  /* 信息量大：宽幅两列 + 分区 + 主体滚动，窄屏回退单列 */
+  .box { width: 100%; max-width: min(920px, 94vw); max-height: 88vh; display: flex; flex-direction: column;
+         background: #fff; border-radius: 16px; padding: 22px 24px; }
+  .box > h2, .box > .err, .box > .actions { flex: 0 0 auto; }
+  .oidc-grid { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 6px;
+               display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; }
+  .oidc-grid .group-title { grid-column: 1 / -1; font-size: 13px; font-weight: 700; color: #667eea;
+                            border-bottom: 1px solid #eef0f4; padding-bottom: 6px; margin: 4px 0 6px; }
+  html[data-theme="dark"] .oidc-grid .group-title { color: #a5b4fc; border-bottom-color: #232d42; }
+  @media (max-width: 720px) { .oidc-grid { grid-template-columns: 1fr; } }
+  .box h2 { font-size: 17px; margin-bottom: 14px; }
+  .field { display: block; margin-bottom: 18px; }
+  .field.floating { position: relative; }
+  .field.floating > input {
+    width: 100%; padding: 18px 11px 7px; font-size: 13px;
+    border: 1px solid #e5e7eb; border-radius: 8px; outline: none; background: #fff; color: #1a1a1a;
+  }
+  .field.floating > label {
+    position: absolute; left: 12px; top: 15px; font-size: 13px; line-height: 1.2;
+    color: #9ca3af; pointer-events: none; transform-origin: left top;
+    transition: transform .15s ease, color .15s ease;
+  }
+  .field.floating > input:focus { border-color: #667eea; box-shadow: 0 0 0 3px rgba(102,126,234,.15); }
+  .field.floating > input:focus + label,
+  .field.floating > input:not(:placeholder-shown) + label {
+    transform: translateY(-11px) scale(.8); color: #667eea;
+    background: #fff; padding: 0 3px;
+  }
+  .field-hint { font-size: 12px; color: #9ca3af; margin: -10px 0 16px; line-height: 1.5; }
+  html[data-theme="dark"] .field.floating > input { background: #1f2430; color: #e5e7eb; border-color: #374151; }
+  html[data-theme="dark"] .field.floating > label { color: #9ca3af; }
+  html[data-theme="dark"] .field.floating > input:focus + label,
+  html[data-theme="dark"] .field.floating > input:not(:placeholder-shown) + label { color: #818cf8; background: #1f2430; }
+  html[data-theme="dark"] .field-hint { color: #6b7280; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #555; margin-bottom: 12px; }
+  .err { padding: 9px 12px; margin-bottom: 12px; font-size: 13px; color: #dc2626;
+         background: #fef2f2; border-radius: 8px; }
+  .actions { display: flex; gap: 10px; margin-top: 8px; }
+  .actions .btn { flex: 1; justify-content: center; }
+  @media (max-width: 900px) {
+    .sidebar { display: none !important; }
+    .content { margin-left: 0; padding: 20px; }
+  }
+
+  /* Client Secret：显隐切换 */
+  .pw-wrap { position: relative; }
+  .pw-wrap > input { padding-right: 52px; }
+  .pw-toggle {
+    position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+    font-size: 12px; color: #667eea; background: transparent;
+    border: none; cursor: pointer; padding: 4px 6px;
+  }
+</style>
+</head>
+<body>
+{% include "_navbar_css.html" %}
+{% include "_navbar.html" %}
+<div class="main-container">
+  {% with active_page = 'oidc' %}
+  {% include "_sidebar.html" %}
+  {% endwith %}
+  <main class="content">
+    <div class="page-title">外部登录（OIDC）</div>
+    <div class="page-subtitle">配置第三方身份提供方，让用户用外部账号登录。密钥只写不读，列表里只显示是否已设置；端点留空时按 Issuer 自动发现。</div>
+    <div class="card">
+      <div class="head">
+        <strong>已配置提供方</strong>
+        <button class="btn btn-primary" id="btn-add" type="button">添加提供方</button>
+      </div>
+      <div id="err" class="err" hidden></div>
+      <table>
+        <thead><tr>
+          <th>标识</th><th>显示名</th><th>Issuer</th><th>状态</th><th>自动建号</th><th>排序</th><th>操作</th>
+        </tr></thead>
+        <tbody id="rows"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+  </main>
+</div>
+
+<div class="mask" id="modal" hidden>
+  <div class="box">
+    <h2 id="modal-title">添加提供方</h2>
+    <div id="modal-err" class="err" hidden></div>
+    <div class="oidc-grid">
+    <div class="group-title">基础信息</div>
+    <div class="field floating">
+      <input type="text" id="f-name" maxlength="64" placeholder=" ">
+      <label for="f-name">内部标识（必填，创建后不可改）</label>
+      <p class="field-hint">例：github</p>
+    </div>
+    <div class="field floating">
+      <input type="text" id="f-display" maxlength="64" placeholder=" ">
+      <label for="f-display">显示名</label>
+      <p class="field-hint">例：使用 GitHub 登录</p>
+    </div>
+    <div class="field floating">
+      <input type="text" id="f-issuer" maxlength="300" placeholder=" ">
+      <label for="f-issuer">Issuer（填写后可自动发现端点）</label>
+      <p class="field-hint">例：https://accounts.example.com</p>
+    </div>
+    <div class="group-title">应用凭证</div>
+    <div class="field floating">
+      <input type="text" id="f-client" maxlength="200" placeholder=" ">
+      <label for="f-client">Client ID</label>
+      <p class="field-hint">由提供方分配</p>
+    </div>
+    <div class="field floating pw-wrap">
+      <input type="password" id="f-secret" autocomplete="new-password" placeholder=" ">
+      <label for="f-secret">Client Secret</label>
+      <button type="button" class="pw-toggle" id="secret-toggle">显示</button>
+    </div>
+    <p class="field-hint">留空表示不修改现有密钥；新增时留空则由系统自动生成随机密钥。</p>
+    <div class="group-title">端点（留空按 Issuer 自动发现）</div>
+    <div class="field floating">
+      <input type="text" id="f-auth" maxlength="300" placeholder=" ">
+      <label for="f-auth">授权端点（可选）</label>
+      <p class="field-hint">例：https://accounts.example.com/auth</p>
+    </div>
+    <div class="field floating">
+      <input type="text" id="f-token" maxlength="300" placeholder=" ">
+      <label for="f-token">令牌端点（可选）</label>
+      <p class="field-hint">例：https://accounts.example.com/token</p>
+    </div>
+    <div class="field floating">
+      <input type="text" id="f-userinfo" maxlength="300" placeholder=" ">
+      <label for="f-userinfo">用户信息端点（可选）</label>
+      <p class="field-hint">例：https://accounts.example.com/userinfo</p>
+    </div>
+    <div class="group-title">行为</div>
+    <div class="field floating">
+      <input type="number" id="f-order" min="0" max="999" value="0" placeholder=" ">
+      <label for="f-order">排序</label>
+      <p class="field-hint">数字，越小越靠前</p>
+    </div>
+    <label class="check"><input type="checkbox" id="f-enabled" checked><span>启用</span></label>
+    <label class="check"><input type="checkbox" id="f-auto"><span>首次登录自动创建账号</span></label>
+    </div>
+    <div class="actions">
+      <button class="btn btn-ghost" id="btn-cancel" type="button">取消</button>
+      <button class="btn btn-primary" id="btn-save" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<script nonce="{{ csp_nonce }}">
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  let editing = null;
+
+  function toast(msg, ok) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.className = 'toast show ' + (ok ? 'ok' : 'error');
+    setTimeout(() => { t.className = 'toast'; }, 2600);
+  }
+  function setErr(msg) {
+    const box = $('modal-err');
+    box.textContent = msg; box.hidden = !msg;
+  }
+  async function api(url, opts) {
+    const res = await fetch(url, opts || {});
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* ignore */ }
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    return data;
+  }
+  function cell(row, text) {
+    const td = document.createElement('td');
+    td.textContent = text == null || text === '' ? '-' : String(text);
+    row.appendChild(td);
+    return td;
+  }
+  function actionBtn(label, cls, fn) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn btn-sm ' + cls; b.textContent = label;
+    b.addEventListener('click', fn);
+    return b;
+  }
+
+  async function load() {
+    const body = $('rows');
+    body.textContent = '';
+    try {
+      const data = await api('/api/admin/oidc/providers');
+      const list = data.providers || [];
+      if (!list.length) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 7; td.className = 'empty'; td.textContent = '还没有配置任何提供方';
+        tr.appendChild(td); body.appendChild(tr);
+        return;
+      }
+      list.forEach(p => {
+        const tr = document.createElement('tr');
+        cell(tr, p.name);
+        cell(tr, p.display_name);
+        cell(tr, p.issuer);
+        const st = cell(tr, '');
+        const badge = document.createElement('span');
+        badge.className = 'badge ' + (p.enabled ? 'badge-ok' : 'badge-off');
+        badge.textContent = p.enabled ? '已启用' : '已停用';
+        st.textContent = ''; st.appendChild(badge);
+        cell(tr, p.auto_create ? '是' : '否');
+        cell(tr, p.button_order);
+        const act = cell(tr, '');
+        act.textContent = '';
+        act.appendChild(actionBtn('编辑', 'btn-ghost', () => open(p)));
+        act.appendChild(actionBtn(p.enabled ? '停用' : '启用', 'btn-ghost', async () => {
+          try {
+            await api('/api/admin/oidc/providers/' + encodeURIComponent(p.id), {
+              method: 'PUT', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled: !p.enabled })
+            });
+            toast('已更新', true); load();
+          } catch (e) { toast(e.message, false); }
+        }));
+        act.appendChild(actionBtn('删除', 'btn-danger', async () => {
+          if (!confirm('删除「' + p.display_name + '」后该登录方式立即不可用，确定继续？')) return;
+          try {
+            await api('/api/admin/oidc/providers/' + encodeURIComponent(p.id), { method: 'DELETE' });
+            toast('已删除', true); load();
+          } catch (e) { toast(e.message, false); }
+        }));
+        body.appendChild(tr);
+      });
+    } catch (e) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 7; td.className = 'empty'; td.textContent = '加载失败：' + e.message;
+      tr.appendChild(td); body.appendChild(tr);
+    }
+  }
+
+  function open(p) {
+    editing = p || null;
+    setErr('');
+    $('modal-title').textContent = p ? '编辑提供方' : '添加提供方';
+    $('f-name').value = p ? p.name : '';
+    $('f-name').disabled = !!p;
+    $('f-display').value = p ? (p.display_name || '') : '';
+    $('f-issuer').value = p ? (p.issuer || '') : '';
+    $('f-client').value = p ? (p.client_id || '') : '';
+    $('f-auth').value = p ? (p.authorization_endpoint || '') : '';
+    $('f-token').value = p ? (p.token_endpoint || '') : '';
+    $('f-userinfo').value = p ? (p.userinfo_endpoint || '') : '';
+    $('f-order').value = p ? (p.button_order || 0) : 0;
+    $('f-enabled').checked = p ? !!p.enabled : true;
+    $('f-auto').checked = p ? !!p.auto_create : false;
+    $('f-secret').value = '';
+    $('modal').hidden = false;
+  }
+  function close() { $('modal').hidden = true; editing = null; }
+
+  async function save() {
+    const payload = {
+      display_name: $('f-display').value.trim(),
+      issuer: $('f-issuer').value.trim(),
+      client_id: $('f-client').value.trim(),
+      authorization_endpoint: $('f-auth').value.trim(),
+      token_endpoint: $('f-token').value.trim(),
+      userinfo_endpoint: $('f-userinfo').value.trim(),
+      button_order: parseInt($('f-order').value || '0', 10),
+      enabled: $('f-enabled').checked,
+      auto_create: $('f-auto').checked
+    };
+    const secret = $('f-secret').value;
+    if (secret) payload.client_secret = secret;
+    const method = editing ? 'PUT' : 'POST';
+    const url = editing
+      ? '/api/admin/oidc/providers/' + encodeURIComponent(editing.id)
+      : '/api/admin/oidc/providers';
+    if (!editing) {
+      payload.name = $('f-name').value.trim();
+      if (!payload.name) { setErr('请填写内部标识'); return; }
+    }
+    $('btn-save').disabled = true;
+    try {
+      await api(url, { method, headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload) });
+      close(); toast('已保存', true); load();
+    } catch (e) { setErr('保存失败：' + e.message); }
+    finally { $('btn-save').disabled = false; }
+  }
+
+  $('secret-toggle').addEventListener('click', function () {
+    const inp = $('f-secret');
+    const show = inp.type === 'password';
+    inp.type = show ? 'text' : 'password';
+    $('secret-toggle').textContent = show ? '隐藏' : '显示';
+  });
+
+  $('btn-add').addEventListener('click', () => open(null));
+  $('btn-cancel').addEventListener('click', close);
+  $('btn-save').addEventListener('click', save);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  load();
+})();
+</script>
+</body>
+</html>

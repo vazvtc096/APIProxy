@@ -111,7 +111,9 @@ def _synthetic_ja3(req, client_ip):
     ver = getattr(req, "http_version", "") or ""
     parts.append("h" + (ver.replace(".", "") or "?"))
     # 关键请求头（顺序敏感，作为信号）
-    for h in ("user-agent", "accept", "accept-language", "accept-encoding",
+    # 注意：不要把 `accept` 纳入合成指纹——它随请求类型剧烈变化
+    # （导航 text/html、XHR */*、SSE text/event-stream），会让同一用户被算成多个 JA3。
+    for h in ("user-agent", "accept-language", "accept-encoding",
               "sec-ch-ua", "sec-ch-ua-platform", "sec-ch-ua-mobile"):
         val = _hdr(req, h)
         if val:
@@ -237,7 +239,7 @@ async def register_fingerprint_async(ja3: dict, client_ip: str, user_agent: str,
             if getattr(configs, "JA3_FLAG_NOVEL", True):
                 try:
                     from .security import DeviceInfo
-                    dev = DeviceInfo("unknown", "Unknown", "", "", "", "",
+                    dev = DeviceInfo("unknown", "Unknown", "", "", "",
                                      False, [], user_agent or "")
                     await record_security_event(
                         async_db_query, user_uid, user_name,

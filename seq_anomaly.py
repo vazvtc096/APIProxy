@@ -37,6 +37,27 @@ from . import configs
 
 logger = logging.getLogger("seq_anomaly")
 
+# 轮询/遥测类端点：高频、低信息量、由前端定时触发。把它们纳入序列建模只会制造
+# 噪声（同一用户按不同顺序轮询多个端点 → surprise 飙升 → 误判 bot）。默认跳过。
+_NOISE_PATH_PREFIXES = (
+    "/api/notifications",
+    "/api/chat/unread",
+    "/api/stream",
+    "/api/user/budget",
+    "/api/usage/summary",
+    "/api/tokens",
+    "/userinfo",
+    "/favicon",
+    "/static/",
+    "/health",
+    "/metrics",
+)
+
+
+def _is_noise_path(path: str) -> bool:
+    p = path or ""
+    return any(p.startswith(pre) for pre in _NOISE_PATH_PREFIXES)
+
 
 # ===========================================================================
 # 小型矩阵/向量工具（纯 Python，d 很小，性能足够）
@@ -839,6 +860,10 @@ def record_and_score(tracking_key: str, method: str, path: str) -> dict:
     """便捷接口：归一化端点并打分。"""
     if not getattr(configs, "SEQ_ANOMALY_ENABLED", True):
         return {"enabled": False}
+    if _is_noise_path(path):
+        # 遥测/轮询端点不参与序列建模，避免误报与无谓开销
+        return {"enabled": True, "skipped": True, "surprise": 0.0,
+                "anomaly": False, "score": 0.0}
     token = normalize_endpoint(method, path)
     try:
         return get_detector().record_and_score(tracking_key, token)

@@ -34,14 +34,17 @@ async def send_email_code():
     
     try:
         from ..email_utils import send_verification_email
-        success, msg = send_verification_email(email)
+        # SMTP 是同步阻塞调用（建连 + 登录 + 投递可达数秒），必须丢到线程里执行，
+        # 否则整个事件循环被卡住 —— 期间所有请求排队，连健康检查都会超时。
+        success, msg = await asyncio.to_thread(send_verification_email, email)
         if success:
-            return jsonify({'message': 'Verification code sent'}), 200
-        else:
-            return jsonify({'error': msg}), 400
+            # 同时返回 message 与 success：历史上前端只认 data.success、后端只回 message，
+            # 结果「邮件已经发出去了，界面却提示发送失败、还不启动倒计时」。
+            return jsonify({'success': True, 'message': msg}), 200
+        return jsonify({'success': False, 'error': msg}), 400
     except Exception as e:
         logging.error(f"Send email code error: {e}")
-        return jsonify({'error': 'Failed to send verification code'}), 500
+        return jsonify({'success': False, 'error': '发送验证码失败，请稍后再试'}), 500
 
 
 # ---------- 滑块验证码相关路由（SMTP 未配置时替代邮箱验证） ----------

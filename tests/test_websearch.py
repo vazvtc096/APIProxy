@@ -86,4 +86,8 @@ def test_ground_empty_search_noop(monkeypatch):
     req = {"model": "x", "messages": [{"role": "user", "content": "q"}],
            "tools": [{"type": "apx_web_search"}]}
     out = asyncio.run(ground_server_tools(req))
-    assert out == req  # 检索失败不破坏原请求
+    # 检索无结果：不注入上下文（messages/model 不变），但仍剥离自定义服务端工具，
+    # 避免上游不认识 apx_web_search / apx_web_fetch 而 400。
+    assert out["messages"] == req["messages"]
+    assert out["model"] == req["model"]
+    assert "tools" not in out

@@ -89,6 +89,12 @@
         <a href="/playground" class="sidebar-item {% if active_page == 'playground' %}active{% endif %}">
             <i class="bi bi-robot"></i><span>{{ t('sidebar.playground') }}</span>
         </a>
+        <a href="/oauth/apps" class="sidebar-item {% if active_page == 'oauth_apps' %}active{% endif %}">
+            <i class="bi bi-box-seam"></i><span>{{ t('sidebar.apps') }}</span>
+        </a>
+        <a href="/tasks" class="sidebar-item {% if active_page == 'tasks' %}active{% endif %}">
+            <i class="bi bi-clock-history"></i><span>{{ t('sidebar.tasks') }}</span>
+        </a>
     </div>
 
     <!-- 可折叠组：社交 -->
@@ -146,6 +152,9 @@
             <a href="/admin/pricing" class="sidebar-item {% if active_page == 'pricing' %}active{% endif %}">
                 <i class="bi bi-cash-coin"></i><span>{{ t('sidebar.billing_rules') }}</span>
             </a>
+            <a href="/admin/plans" class="sidebar-item {% if active_page == 'plans_admin' %}active{% endif %}">
+                <i class="bi bi-boxes"></i><span>{{ t('sidebar.plans_admin') }}</span>
+            </a>
             <a href="/admin/redeem" class="sidebar-item {% if active_page == 'redeem' %}active{% endif %}">
                 <i class="bi bi-ticket-perforated"></i><span>{{ t('sidebar.redeem') }}</span>
             </a>
@@ -169,6 +178,9 @@
             </a>
             <a href="/admin/settings" class="sidebar-item {% if active_page == 'ops-settings' %}active{% endif %}">
                 <i class="bi bi-sliders"></i><span>{{ t('sidebar.system_settings') }}</span>
+            </a>
+            <a href="/admin/oidc" class="sidebar-item {% if active_page == 'oidc' %}active{% endif %}">
+                <i class="bi bi-box-arrow-in-right"></i><span>{{ t('sidebar.oidc') }}</span>
             </a>
             <a href="/admin/audit" class="sidebar-item {% if active_page == 'audit' %}active{% endif %}">
                 <i class="bi bi-journal-text"></i><span>{{ t('sidebar.audit_log') }}</span>

@@ -6,8 +6,10 @@ import smtplib
 import time
 import os
 import base64
+import logging
 from email.mime.text import MIMEText
 from email.header import Header
+from email.utils import formataddr
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives import hashes
@@ -23,9 +25,126 @@ def _smtp_conf() -> tuple:
     s = getattr(configs, 'SMTP_SETTINGS', {}) or {}
     return (s.get('server') or 'smtp.163.com', int(s.get('port') or 465),
             s.get('user') or '', s.get('pass') or '',
-            s.get('from') or 'Cloud LLM API 代理')
+            s.get('from') or 'APIProxy')
+
+
+def _format_from(raw: str, smtp_user: str) -> str:
+    """把「发件人」配置正规化成合法 From 头，避免 "信头 from 字段拒收" 退信。
+
+    SMTP_FROM 允许写 "显示名 <addr@domain>"（推荐），也允许只写显示名「APIProxy」。
+    后者直接塞进 From 头就是非法地址（RFC 5322 要求 mailbox 含 local-part@domain），
+    收件方 MTA 会以 "因信头 from 字段拒收邮件" 退信——这正是默认配置的坑。
+
+    另外 163/QQ 等个人邮箱有硬规则：From 头地址必须等于 SMTP 登录账号，否则同样拒收。
+    因此这里统一收敛为「显示名取自配置，地址恒为登录账号」，既合法又能过服务商校验。
+    """
+    raw = (raw or '').strip()
+    user = (smtp_user or '').strip()
+    if not user:
+        return raw  # 无登录账号无从补全，原样交给 SMTP 报错，不瞎猜
+
+    display = ''
+    addr = ''
+    if '<' in raw and '>' in raw:
+        display = raw.split('<', 1)[0].strip().strip('"')
+        addr = raw.split('<', 1)[1].split('>', 1)[0].strip()
+    elif '@' in raw:
+        addr = raw
+    else:
+        display = raw  # 裸显示名（含默认值 "APIProxy"）
+
+    if addr and addr.lower() != user.lower():
+        logging.warning(
+            "发件人地址 %s 与 SMTP 登录账号 %s 不一致；163/QQ 等会按信头 from 拒收，"
+            "已自动改用登录账号发信", addr, user)
+    # 只对显示名编码，地址保留明文（formataddr 在必要时才包 encoded-word）
+    display = display or ""
+    return formataddr((display, user)) if display else user
 
 TOKEN_SECRET = configs.TOKEN_SECRET
+
+
+class MailDeliveryError(Exception):
+    """邮件投递失败；str() 是可以直接展示给用户的提示，不含 SMTP 内部细节。
+
+    cause 保留原始异常，只写服务端日志，绝不回显给前端。
+    """
+
+    def __init__(self, kind: str, user_message: str, cause: Exception):
+        super().__init__(user_message)
+        self.kind = kind
+        self.cause = cause
+
+
+_MAIL_USER_MESSAGES = {
+    'connect': '邮件服务暂时不可用，请稍后再试',
+    'auth': '邮件服务授权失败，请联系管理员',
+    'recipient': '该邮箱地址无法接收邮件，请检查后重试',
+    'send': '邮件发送失败，请稍后再试',
+}
+
+
+def _send_mail(email: str, subject: str, body: str) -> None:
+    """真正投递邮件（同步阻塞；调用方应放到线程里执行）。失败抛 MailDeliveryError。
+
+    几个容易踩的点统一在这里处理：
+    - **端口决定加密方式**：465 是隐式 TLS（SMTP_SSL），587/25 是明文连接 + STARTTLS。
+      原实现一律 SMTP_SSL，配 587 的企业邮箱会直接握手失败。
+    - **显式 timeout**：smtplib 默认没有超时，对端不响应时能挂几分钟（尤其在被
+      asyncio.to_thread 调度时会把线程池占死）。
+    - **quit 失败不算发送失败**：对端已经收下邮件，此时抛错会让用户「收到码却提示失败」，
+      且验证码记录没入库，彻底用不了。
+    - **异常分类**：163 等在 RCPT 阶段拒收不可达域名时会直接断连
+      （SMTPServerDisconnected），必须归到「收件人不可达」而不是抛英文底层错误给用户。
+    """
+    server, port, smtp_user, smtp_pass, smtp_from = _smtp_conf()
+    msg = MIMEText(body, 'html', 'utf-8')
+    # From 必须只对显示名做 RFC2047 编码，地址本身保持明文——
+    # 若用 Header() 包住整个 "名 <addr>"，地址也会被编码成 encoded-word，
+    # 多数 MTA 解析不出合法地址，同样按「信头 from 字段」拒收。
+    msg['From'] = _format_from(smtp_from, smtp_user)
+    msg['To'] = Header(email, 'utf-8')
+    msg['Subject'] = Header(subject, 'utf-8')
+
+    port = int(port or 465)
+    try:
+        client = (smtplib.SMTP_SSL(server, port, timeout=15) if port == 465
+                  else smtplib.SMTP(server, port, timeout=15))
+    except (OSError, smtplib.SMTPException) as e:
+        raise MailDeliveryError('connect', _MAIL_USER_MESSAGES['connect'], e) from e
+
+    try:
+        if port != 465:
+            client.ehlo()
+            if client.has_extn('starttls'):
+                client.starttls()
+                client.ehlo()
+        try:
+            client.login(smtp_user, smtp_pass)
+        except smtplib.SMTPAuthenticationError as e:
+            raise MailDeliveryError('auth', _MAIL_USER_MESSAGES['auth'], e) from e
+
+        try:
+            client.sendmail(smtp_user, [email], msg.as_string())
+        except smtplib.SMTPRecipientsRefused as e:
+            raise MailDeliveryError('recipient', _MAIL_USER_MESSAGES['recipient'], e) from e
+        except smtplib.SMTPServerDisconnected as e:
+            # 拒收不可达域名时，服务商常常不发 5xx 而是直接断开
+            raise MailDeliveryError('recipient', _MAIL_USER_MESSAGES['recipient'], e) from e
+        except smtplib.SMTPException as e:
+            raise MailDeliveryError('send', _MAIL_USER_MESSAGES['send'], e) from e
+    except MailDeliveryError:
+        raise
+    except (OSError, TimeoutError, smtplib.SMTPException) as e:
+        raise MailDeliveryError('connect', _MAIL_USER_MESSAGES['connect'], e) from e
+    finally:
+        try:
+            client.quit()
+        except Exception:
+            try:
+                client.close()
+            except Exception:
+                pass
 
 # Fernet 密钥（用于加密验证码 / 密码重置令牌）
 _fernet_key: bytes | None = None
@@ -124,16 +243,16 @@ def send_verification_email(email: str) -> tuple[bool, str]:
     code = generate_code()
     
     # 构造邮件内容
-    subject = "Cloud LLM API 代理 - 注册验证码"
+    subject = "APIProxy - 注册验证码"
     body = f"""
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto;">
         <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 30px; border-radius: 12px 12px 0 0;">
-            <h2 style="color: white; margin: 0; font-size: 24px;">Cloud LLM API 代理</h2>
+            <h2 style="color: white; margin: 0; font-size: 24px;">APIProxy</h2>
             <p style="color: rgba(255,255,255,0.9); margin: 8px 0 0 0; font-size: 14px;">邮箱验证码</p>
         </div>
         <div style="background: #fff; padding: 40px 30px; border-radius: 0 0 12px 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.1);">
             <p style="color: #333; font-size: 16px; margin: 0 0 20px 0;">您好，</p>
-            <p style="color: #666; font-size: 14px; margin: 0 0 30px 0;">您正在注册 Cloud LLM API 代理账户，请使用以下验证码完成注册：</p>
+            <p style="color: #666; font-size: 14px; margin: 0 0 30px 0;">您正在注册 APIProxy账户，请使用以下验证码完成注册：</p>
             <div style="background: #f8f9fa; padding: 20px; border-radius: 8px; text-align: center; margin-bottom: 30px;">
                 <span style="font-size: 36px; font-weight: bold; color: #667eea; letter-spacing: 8px;">{code}</span>
             </div>
@@ -143,37 +262,31 @@ def send_verification_email(email: str) -> tuple[bool, str]:
             </p>
         </div>
         <div style="text-align: center; color: #999; font-size: 12px; margin-top: 20px;">
-            © 2024 Cloud LLM API 代理. All rights reserved.
+            © 2026 APIProxy. All rights reserved.
         </div>
     </div>
     """
     
     try:
-        # 创建邮件
-        msg = MIMEText(body, 'html', 'utf-8')
-        msg['From'] = Header(smtp_from, 'utf-8')
-        msg['To'] = Header(email, 'utf-8')
-        msg['Subject'] = Header(subject, 'utf-8')
+        _send_mail(email, subject, body)
         
-        # 发送邮件
-        server = smtplib.SMTP_SSL(server, port)
-        server.login(smtp_user, smtp_pass)
-        server.sendmail(smtp_user, [email], msg.as_string())
-        server.quit()
-        
-        # 保存验证码记录（Fernet 加密存储）
+        # 保存验证码记录（Fernet 加密存储）。
+        # type 必须标成 register：否则注册码与密码重置码可跨用途复用。
         _verification_codes[email] = {
             'encrypted_code': _encrypt_code(code),
             'expire_at': now + CODE_EXPIRE_SECONDS,
             'send_count': record.get('send_count', 0) + 1,
             'today_start': record.get('today_start', int(now // 86400 * 86400)),
-            'last_send_time': now
+            'last_send_time': now,
+            'type': 'register',
         }
         
         return True, "验证码已发送，请查收邮件"
     
     except Exception as e:
-        return False, f"邮件发送失败: {str(e)}"
+        # 底层 SMTP 异常只写服务端日志；前端展示的是分类后的、可操作的提示
+        logging.error(f"[mail] 投递失败 to={email}: {e!r}")
+        return False, str(e) if isinstance(e, MailDeliveryError) else _MAIL_USER_MESSAGES['send']
 
 
 def verify_code(email: str, code: str, expected_type: str = None, expected_username: str = None) -> tuple[bool, str]:
@@ -199,9 +312,15 @@ def verify_code(email: str, code: str, expected_type: str = None, expected_usern
         return False, "验证码已过期，请重新获取"
 
     # 检查验证码类型是否匹配（防止注册验证码用于密码重置等跨用途攻击）
-    if expected_type is not None and record.get('type') != expected_type:
-        del _verification_codes[email]
-        return False, "验证码类型不匹配"
+    if expected_type is not None:
+        actual = record.get('type')
+        # 老记录可能没有 type（本字段是后加的）：历史上只有注册走 send_verification_email，
+        # 因此缺省按注册码对待，避免升级瞬间把用户手上还有效的码判死。
+        if actual is None and expected_type == 'register':
+            actual = 'register'
+        if actual != expected_type:
+            del _verification_codes[email]
+            return False, "验证码类型不匹配"
 
     # 检查用户名绑定（密码重置时，确保验证码属于该账号）
     if expected_username is not None and record.get('username') is not None and record.get('username') != expected_username:
@@ -272,11 +391,11 @@ def send_password_reset_email(email: str, username: str) -> tuple[bool, str]:
     code = generate_code()
     
     # 构造邮件内容
-    subject = "Cloud LLM API 代理 - 密码重置验证码"
+    subject = "APIProxy - 密码重置验证码"
     body = f"""
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto;">
         <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 30px; border-radius: 12px 12px 0 0;">
-            <h2 style="color: white; margin: 0; font-size: 24px;">Cloud LLM API 代理</h2>
+            <h2 style="color: white; margin: 0; font-size: 24px;">APIProxy</h2>
             <p style="color: rgba(255,255,255,0.9); margin: 8px 0 0 0; font-size: 14px;">密码重置</p>
         </div>
         <div style="background: #fff; padding: 40px 30px; border-radius: 0 0 12px 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.1);">
@@ -291,23 +410,13 @@ def send_password_reset_email(email: str, username: str) -> tuple[bool, str]:
             </p>
         </div>
         <div style="text-align: center; color: #999; font-size: 12px; margin-top: 20px;">
-            © 2024 Cloud LLM API 代理. All rights reserved.
+            © 2026 APIProxy. All rights reserved.
         </div>
     </div>
     """
     
     try:
-        # 创建邮件
-        msg = MIMEText(body, 'html', 'utf-8')
-        msg['From'] = Header(smtp_from, 'utf-8')
-        msg['To'] = Header(email, 'utf-8')
-        msg['Subject'] = Header(subject, 'utf-8')
-        
-        # 发送邮件
-        server = smtplib.SMTP_SSL(server, port)
-        server.login(smtp_user, smtp_pass)
-        server.sendmail(smtp_user, [email], msg.as_string())
-        server.quit()
+        _send_mail(email, subject, body)
         
         # 保存验证码记录（Fernet 加密存储）
         _verification_codes[email] = {
@@ -323,7 +432,9 @@ def send_password_reset_email(email: str, username: str) -> tuple[bool, str]:
         return True, "验证码已发送，请查收邮件"
     
     except Exception as e:
-        return False, f"邮件发送失败: {str(e)}"
+        # 底层 SMTP 异常只写服务端日志；前端展示的是分类后的、可操作的提示
+        logging.error(f"[mail] 投递失败 to={email}: {e!r}")
+        return False, str(e) if isinstance(e, MailDeliveryError) else _MAIL_USER_MESSAGES['send']
 
 
 def send_low_balance_email(email: str, username: str, balance: float, threshold: float) -> tuple[bool, str]:
@@ -342,7 +453,7 @@ def send_low_balance_email(email: str, username: str, balance: float, threshold:
     if not smtp_user or not smtp_pass:
         return False, "邮箱服务未配置"
 
-    subject = "Cloud LLM API 代理 - 余额不足提醒"
+    subject = "APIProxy - 余额不足提醒"
     body = f"""
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto;">
         <div style="background: linear-gradient(135deg, #f6ad3c 0%, #f5652c 100%); padding: 30px; border-radius: 12px 12px 0 0;">
@@ -363,26 +474,20 @@ def send_low_balance_email(email: str, username: str, balance: float, threshold:
             </p>
         </div>
         <div style="text-align: center; color: #999; font-size: 12px; margin-top: 20px;">
-            © 2024 Cloud LLM API 代理. All rights reserved.
+            © 2026 APIProxy. All rights reserved.
         </div>
     </div>
     """
 
     try:
-        msg = MIMEText(body, 'html', 'utf-8')
-        msg['From'] = Header(smtp_from, 'utf-8')
-        msg['To'] = Header(email, 'utf-8')
-        msg['Subject'] = Header(subject, 'utf-8')
-
-        server = smtplib.SMTP_SSL(server, port)
-        server.login(smtp_user, smtp_pass)
-        server.sendmail(smtp_user, [email], msg.as_string())
-        server.quit()
+        _send_mail(email, subject, body)
 
         return True, "提醒邮件已发送"
 
     except Exception as e:
-        return False, f"邮件发送失败: {str(e)}"
+        # 底层 SMTP 异常只写服务端日志；前端展示的是分类后的、可操作的提示
+        logging.error(f"[mail] 投递失败 to={email}: {e!r}")
+        return False, str(e) if isinstance(e, MailDeliveryError) else _MAIL_USER_MESSAGES['send']
 
 
 def send_login_alert_email(email: str, username: str, ip: str, user_agent: str, login_time: str,
@@ -426,7 +531,7 @@ def send_login_alert_email(email: str, username: str, ip: str, user_agent: str, 
                         <td style="padding: 8px 0; color: #666; vertical-align: top;">风险明细：</td>
                         <td style="padding: 8px 0; color: #333;">{details_html}</td>
                     </tr>"""
-    subject = "Cloud LLM API 代理 - 异地登录提醒"
+    subject = "APIProxy - 异地登录提醒"
     body = f"""
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto;">
         <div style="background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%); padding: 30px; border-radius: 12px 12px 0 0;">
@@ -461,25 +566,17 @@ def send_login_alert_email(email: str, username: str, ip: str, user_agent: str, 
             </p>
         </div>
         <div style="text-align: center; color: #999; font-size: 12px; margin-top: 20px;">
-            © 2024 Cloud LLM API 代理. All rights reserved.
+            © 2026 APIProxy. All rights reserved.
         </div>
     </div>
     """
     
     try:
-        # 创建邮件
-        msg = MIMEText(body, 'html', 'utf-8')
-        msg['From'] = Header(smtp_from, 'utf-8')
-        msg['To'] = Header(email, 'utf-8')
-        msg['Subject'] = Header(subject, 'utf-8')
-        
-        # 发送邮件
-        server = smtplib.SMTP_SSL(server, port)
-        server.login(smtp_user, smtp_pass)
-        server.sendmail(smtp_user, [email], msg.as_string())
-        server.quit()
+        _send_mail(email, subject, body)
         
         return True, "提醒邮件已发送"
     
     except Exception as e:
-        return False, f"邮件发送失败: {str(e)}"
+        # 底层 SMTP 异常只写服务端日志；前端展示的是分类后的、可操作的提示
+        logging.error(f"[mail] 投递失败 to={email}: {e!r}")
+        return False, str(e) if isinstance(e, MailDeliveryError) else _MAIL_USER_MESSAGES['send']

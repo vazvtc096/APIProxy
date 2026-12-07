@@ -163,22 +163,31 @@ def clear_messages(conv_id: int, user_name: str) -> bool:
 # ============================================================================
 # 消息
 # ============================================================================
-def list_messages(conv_id: int, limit: int = 500, newest_first: bool = False) -> list:
-    """limit <= 0 表示不限制条数；newest_first=True 时取最近 limit 条并按时间正序返回。"""
+def list_messages(conv_id: int, limit: int = 500, newest_first: bool = False,
+                  before_id: int = None) -> list:
+    """limit <= 0 表示不限制条数；newest_first=True 时取最近 limit 条并按时间正序返回。
+
+    before_id 用于向上翻页：只取 id 小于该值的更早消息。
+    """
     conn = _get_conn()
     try:
         cur = conn.cursor()
+        where = "WHERE conversation_id = ?"
+        args = [conv_id]
+        if before_id:
+            where += " AND id < ?"
+            args.append(int(before_id))
         if limit and int(limit) > 0:
             order = "ORDER BY id DESC" if newest_first else "ORDER BY id ASC"
             cur.execute(
                 "SELECT id, role, content, model, created_at FROM playground_messages "
-                f"WHERE conversation_id = ? {order} LIMIT ?",
-                (conv_id, int(limit)))
+                f"{where} {order} LIMIT ?",
+                tuple(args + [int(limit)]))
         else:
             cur.execute(
                 "SELECT id, role, content, model, created_at FROM playground_messages "
-                "WHERE conversation_id = ? ORDER BY id ASC",
-                (conv_id,))
+                f"{where} ORDER BY id ASC",
+                tuple(args))
         rows = cur.fetchall()
     finally:
         conn.close()
@@ -186,6 +195,26 @@ def list_messages(conv_id: int, limit: int = 500, newest_first: bool = False) ->
     if newest_first:
         msgs.reverse()
     return msgs
+
+
+def count_messages(conv_id: int) -> int:
+    """该对话的消息总数（用于前端「上下文 N 条」统计，不受分页 limit 影响）。"""
+    conn = _get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) AS c FROM playground_messages WHERE conversation_id = ?", (conv_id,))
+        row = cur.fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return 0
+    try:
+        return int(dict(row).get("c") or 0)
+    except Exception:
+        try:
+            return int(row[0] or 0)
+        except Exception:
+            return 0
 
 
 def build_context_messages(conv_id: int, system_prompt: str = "") -> list:
@@ -199,14 +228,27 @@ def build_context_messages(conv_id: int, system_prompt: str = "") -> list:
         history = list_messages(conv_id, limit=limit, newest_first=True)
     else:
         history = list_messages(conv_id, limit=0)
+    import json as _json
     for m in history:
         role = m.get("role")
-        if role in ("user", "assistant") and m.get("content"):
-            msgs.append({"role": role, "content": m["content"]})
+        c = m.get("content")
+        if role in ("user", "assistant") and c:
+            # 多模态消息以 JSON 数组存库，组包时还原为数组交给上游
+            if isinstance(c, str) and c[:1] == "[":
+                try:
+                    parsed = _json.loads(c)
+                    if isinstance(parsed, list):
+                        c = parsed
+                except Exception:
+                    pass
+            msgs.append({"role": role, "content": c})
     return msgs
 
 
-def add_message(conv_id: int, role: str, content: str, model: str = "") -> int:
+def add_message(conv_id: int, role: str, content, model: str = "") -> int:
+    import json as _json
+    if isinstance(content, (list, dict)):
+        content = _json.dumps(content, ensure_ascii=False)
     max_len = int((getattr(configs, "PLAYGROUND", None) or {}).get("msg_max_len") or 0)
     if max_len > 0:
         content = (content or "")[:max_len]
@@ -223,16 +265,5 @@ def add_message(conv_id: int, role: str, content: str, model: str = "") -> int:
         cur.execute("SELECT MAX(id) AS id FROM playground_messages WHERE conversation_id = ?", (conv_id,))
         row = cur.fetchone()
         return int(row["id"]) if row else 0
-    finally:
-        conn.close()
-
-
-def count_messages(conv_id: int) -> int:
-    conn = _get_conn()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT COUNT(*) AS c FROM playground_messages WHERE conversation_id = ?", (conv_id,))
-        row = cur.fetchone()
-        return int(row["c"]) if row else 0
     finally:
         conn.close()

@@ -457,7 +457,7 @@ async def admin_adjust_balence(uid):
 
 @admin_bp.route('/api/admin/user/<uid>/overdraft', methods=['POST'])
 async def admin_set_overdraft(uid):
-    """管理员设置用户超支限额"""
+    """管理员设置用户超支限额：余额之外最多还能多用多少（0 = 不允许透支）。"""
     err = await _require_admin()
     if err:
         return err
@@ -475,7 +475,7 @@ async def admin_set_overdraft(uid):
     if not user:
         return jsonify({'error': 'User not found'}), 404
     
-    # 更新超支限额
+    # 更新超支限额（余额之外最多还能多用多少；0 = 不允许透支）
     await async_db_query(
         "UPDATE users SET max_overdraft = ? WHERE uid = ?",
         (max_overdraft, uid)
@@ -1115,7 +1115,7 @@ async def admin_set_password(uid):
 
 @admin_bp.route('/api/admin/user/<uid>/overdraft', methods=['POST'])
 async def admin_set_user_overdraft(uid):
-    """管理员设置用户超支限额"""
+    """管理员设置用户超支限额：余额之外最多还能多用多少（0 = 不允许透支）。"""
     err = await _require_admin()
     if err:
         return err
@@ -1909,7 +1909,7 @@ async def api_admin_list_upstreams():
     if err:
         return err
     rows = await async_db_query(
-        "SELECT name, base_url, api_key, api_keys, priority, weight, enabled, disabled_models FROM upstreams ORDER BY priority ASC, name ASC"
+        "SELECT name, base_url, api_key, api_keys, priority, weight, enabled, disabled_models, model_configs, raw_mode, tool_calls, tool_prompt_placement FROM upstreams ORDER BY priority ASC, name ASC"
     )
     out = []
     for r in (rows or []):
@@ -1921,6 +1921,14 @@ async def api_admin_list_upstreams():
             return k if len(k) <= 8 else (k[:6] + '*' * (len(k) - 10) + k[-4:])
         extra = r['api_keys'] if 'api_keys' in r.keys() else ''
         extra_list = [x.strip() for x in (extra or '').replace('\n', ',').split(',') if x.strip()]
+        _mc = {}
+        try:
+            import json as _json
+            _raw_mc = r['model_configs'] if 'model_configs' in r.keys() else ''
+            if _raw_mc:
+                _mc = _json.loads(_raw_mc) if isinstance(_raw_mc, str) else _raw_mc
+        except Exception:
+            _mc = {}
         out.append({
             'name': r['name'],
             'base_url': r['base_url'],
@@ -1932,9 +1940,24 @@ async def api_admin_list_upstreams():
             'weight': (r['weight'] if 'weight' in r.keys() and r['weight'] is not None else 1),
             'enabled': bool(r['enabled']),
             'disabled_models': [x for x in (r['disabled_models'] or '').split(',') if x.strip()],
+            'model_configs': _mc,
+            'raw_mode': bool(int(r['raw_mode'] if 'raw_mode' in r.keys() and r['raw_mode'] is not None else 0)),
+            'tool_calls': bool(int(r['tool_calls'] if 'tool_calls' in r.keys() and r['tool_calls'] is not None else 1)),
+            'tool_prompt_placement': (lambda p: p if p in ('system', 'user', 'both') else 'system')(
+                str(r['tool_prompt_placement'] or 'system').lower()
+                if 'tool_prompt_placement' in r.keys() else 'system'),
         })
     return jsonify({'upstreams': out}), 200
 
+
+@admin_bp.route('/api/admin/upstream-presets', methods=['GET'])
+async def api_admin_upstream_presets():
+    """厂商预设模板：新增上游时供前端一键填充 base_url / 推荐模型。"""
+    err = await _require_admin()
+    if err:
+        return err
+    from ..vendor_presets import get_presets
+    return jsonify({'presets': get_presets()}), 200
 
 
 @admin_bp.route('/api/admin/upstreams', methods=['POST'])
@@ -1949,8 +1972,8 @@ async def api_admin_create_upstream():
     if e:
         return jsonify({'error': e}), 400
     await async_db_query(
-        "INSERT OR REPLACE INTO upstreams (name, base_url, api_key, api_keys, priority, weight, enabled, disabled_models) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (ups['name'], ups['base_url'], ups['api_key'], ups.get('api_keys', ''), ups['priority'], ups.get('weight', 1), 1 if ups['enabled'] else 0, ups['disabled_models'])
+        "INSERT OR REPLACE INTO upstreams (name, base_url, api_key, api_keys, priority, weight, enabled, disabled_models, model_configs, raw_mode, tool_calls, tool_prompt_placement) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (ups['name'], ups['base_url'], ups['api_key'], ups.get('api_keys', ''), ups['priority'], ups.get('weight', 1), 1 if ups['enabled'] else 0, ups['disabled_models'], ups.get('model_configs', ''), 1 if ups.get('raw_mode') else 0, 1 if ups.get('tool_calls', True) else 0, ups.get('tool_prompt_placement', 'system'))
     )
     await asyncio.to_thread(upstreams.reload_upstreams_from_db)
     return jsonify({'ok': True, 'upstream': ups}), 200
@@ -1965,7 +1988,7 @@ async def api_admin_update_upstream(name):
     data = await request.get_json() or {}
     if not data:
         return jsonify({'error': 'Invalid JSON'}), 400
-    existing = await async_db_query("SELECT name, base_url, api_key, api_keys, priority, weight, enabled, disabled_models FROM upstreams WHERE name = ?", (name,))
+    existing = await async_db_query("SELECT name, base_url, api_key, api_keys, priority, weight, enabled, disabled_models, model_configs, raw_mode, tool_calls, tool_prompt_placement FROM upstreams WHERE name = ?", (name,))
     if not existing:
         return jsonify({'error': 'upstream not found'}), 404
     cur = existing[0]
@@ -1992,6 +2015,22 @@ async def api_admin_update_upstream(name):
         dm = ','.join([x.strip() for x in dm.split(',') if x.strip()])
     else:
         dm = ''
+    # 按模型能力：未传 = 保持不变；传 dict/JSON = 覆盖
+    if 'model_configs' in data:
+        import json as _json
+        mc = data['model_configs']
+        if isinstance(mc, str):
+            try:
+                mc = _json.loads(mc) if mc.strip() else {}
+            except Exception:
+                return jsonify({'error': 'model_configs must be a JSON object'}), 400
+        if mc is None:
+            mc = {}
+        if not isinstance(mc, dict):
+            return jsonify({'error': 'model_configs must be an object'}), 400
+        mc_str = _json.dumps(mc, ensure_ascii=False) if mc else ''
+    else:
+        mc_str = cur['model_configs'] if 'model_configs' in cur.keys() else ''
     # 备用密钥池：未传 = 保持不变；传空列表/空串 = 清空
     if 'api_keys' in data:
         ak = data['api_keys']
@@ -2005,9 +2044,27 @@ async def api_admin_update_upstream(name):
         ak = cur['api_keys'] if 'api_keys' in cur.keys() else ''
     if not base_url or not api_key:
         return jsonify({'error': 'base_url and api_key are required'}), 400
+    # 原始模式：未传 = 保持不变（字符串 '0'/'false' 也按关闭处理）
+    if 'raw_mode' in data:
+        raw_mode = 1 if _coerce_bool(data.get('raw_mode')) else 0
+    else:
+        raw_mode = int(cur['raw_mode']) if ('raw_mode' in cur.keys() and cur['raw_mode'] is not None) else 0
+    # 工具调用能力：未传 = 保持不变；传 false = 启用双向翻译层
+    if 'tool_calls' in data:
+        tool_calls = 1 if _coerce_bool(data.get('tool_calls')) else 0
+    else:
+        tool_calls = int(cur['tool_calls']) if ('tool_calls' in cur.keys() and cur['tool_calls'] is not None) else 1
+    if 'tool_prompt_placement' in data:
+        placement = str(data.get('tool_prompt_placement') or 'system').lower()
+        if placement not in ('system', 'user', 'both'):
+            placement = 'system'
+    else:
+        placement = str(cur['tool_prompt_placement'] or 'system').lower() if ('tool_prompt_placement' in cur.keys()) else 'system'
+        if placement not in ('system', 'user', 'both'):
+            placement = 'system'
     await async_db_query(
-        "UPDATE upstreams SET name=?, base_url=?, api_key=?, api_keys=?, priority=?, weight=?, enabled=?, disabled_models=? WHERE name=?",
-        (new_name, base_url, api_key, ak or '', priority, weight, 1 if enabled else 0, dm, name)
+        "UPDATE upstreams SET name=?, base_url=?, api_key=?, api_keys=?, priority=?, weight=?, enabled=?, disabled_models=?, model_configs=?, raw_mode=?, tool_calls=?, tool_prompt_placement=? WHERE name=?",
+        (new_name, base_url, api_key, ak or '', priority, weight, 1 if enabled else 0, dm, mc_str, raw_mode, tool_calls, placement, name)
     )
     await asyncio.to_thread(upstreams.reload_upstreams_from_db)
     return jsonify({'ok': True, 'upstream': {'name': new_name, 'base_url': base_url,
@@ -2173,12 +2230,32 @@ async def admin_tasks_page():
 
 @admin_bp.route('/admin/bans')
 async def admin_bans_page():
-    """管理员封禁管理页面：IP 封禁、玩家封禁、安全事件审计"""
+    """管理员封禁管理页面：IP 封禁、用户封禁、安全事件审计"""
     if 'user' not in session:
         return redirect(url_for('login_page'))
     if not await _is_admin():
         return redirect(url_for('dashboard'))
     return await render_template('admin_bans.html')
+
+
+@admin_bp.route('/admin/plans')
+async def admin_plans_page():
+    """管理员：订阅套餐配置（价格 / 周期 / 赠送额度 / 上下架）。"""
+    if 'user' not in session:
+        return redirect(url_for('login_page'))
+    if not await _is_admin():
+        return redirect(url_for('dashboard'))
+    return await render_template('admin_plans.html')
+
+
+@admin_bp.route('/admin/oidc')
+async def admin_oidc_page():
+    """管理员：外部 OIDC 身份提供方配置。"""
+    if 'user' not in session:
+        return redirect(url_for('login_page'))
+    if not await _is_admin():
+        return redirect(url_for('dashboard'))
+    return await render_template('admin_oidc.html')
 
 
 @admin_bp.route('/admin/ip-audit')
@@ -2657,6 +2734,8 @@ async def api_admin_ops_settings_get():
     smtp['pass'] = '******' if smtp.get('pass') else ''
     napcat = dict(getattr(configs, 'NAPCAT', {}) or {})
     napcat['token'] = '******' if napcat.get('token') else ''
+    geo_lookup = dict(getattr(configs, 'GEO_LOOKUP', {}) or {})
+    geo_lookup['token'] = '******' if geo_lookup.get('token') else ''
     return jsonify({
         'balance_alert': configs.BALANCE_ALERT,
         'db_backup': configs.DB_BACKUP,
@@ -2666,11 +2745,27 @@ async def api_admin_ops_settings_get():
         'smtp': smtp,
         'napcat': napcat,
         'token_billing': getattr(configs, 'TOKEN_BILLING', {}),
+        'geo_restriction': getattr(configs, 'GEO_RESTRICTION', {}),
+        'geo_lookup': geo_lookup,
+        'oauth': dict(getattr(configs, 'OAUTH_SETTINGS', {}) or {}),
+        'media_pricing': ops_settings.current('media_pricing'),
+        'routing': ops_settings.current('routing'),
+        'gateway_policy': ops_settings.current('gateway_policy'),
+        'playground': ops_settings.current('playground'),
+        'cluster_weights': ops_settings.current('cluster_weights'),
+        'payment': ops_settings.current('payment'),
+        'payment_methods': {ch: ops_settings.current('payment_' + ch)
+                            for ch in ops_settings.PAYMENT_CHANNELS},
+        'geoip_db_path': getattr(configs, 'GEOIP_DB_PATH', ''),
         'smtp_configured': configs.smtp_configured(),
         'db_type': getattr(configs, 'DB_TYPE', 'sqlite'),
         'overridden': {k: bool(ov.get(k)) for k in
                        ('balance_alert', 'db_backup', 'retention', 'upstream_health',
-                        'param_limits', 'smtp', 'napcat', 'token_billing')},
+                        'param_limits', 'smtp', 'napcat', 'token_billing',
+                        'geo_restriction', 'geo_lookup', 'oauth',
+                        'media_pricing', 'routing', 'gateway_policy',
+                        'playground', 'cluster_weights', 'payment',
+                        ) + tuple(ops_settings.PAYMENT_SECTIONS)},
     }), 200
 
 
@@ -2688,8 +2783,9 @@ async def api_admin_ops_settings_put():
     ok, error = await asyncio.to_thread(ops_settings.save, section, values)
     if not ok:
         return jsonify({'error': error}), 400
-    return jsonify({'ok': True,
-                    section: getattr(configs, section.upper(), {})}), 200
+    # section 名与 configs 属性名并不总是一一对应（oauth → OAUTH_SETTINGS，
+    # gateway_policy 更是四个标量），统一走映射取当前值
+    return jsonify({'ok': True, section: ops_settings.current(section)}), 200
 
 
 @admin_bp.route('/api/admin/ops-settings/backup-now', methods=['POST'])

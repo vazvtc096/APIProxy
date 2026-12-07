@@ -3,9 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>调用模型 - Cloud LLM API 代理</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    <title>对话 - Cloud LLM API 代理</title>
+    <link rel="stylesheet" href="/static/fonts/fonts.css">
+    <link rel="stylesheet" href="/static/vendor/bootstrap-icons/bootstrap-icons.css">
+    <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
+    <script src="/static/vendor/markdown-it.min.js" nonce="{{ csp_nonce }}"></script>
+    <script src="/static/vendor/katex/katex.min.js" nonce="{{ csp_nonce }}"></script>
+    <script src="/static/vendor/texmath.js" nonce="{{ csp_nonce }}"></script>
+    <script src="/static/vendor/purify.min.js" nonce="{{ csp_nonce }}"></script>
     <style nonce="{{ csp_nonce }}">
         * {
             margin: 0;
@@ -41,17 +46,18 @@
         .logo {
             width: 36px;
             height: 36px;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: transparent;
             border-radius: 10px;
             display: flex;
             align-items: center;
             justify-content: center;
             cursor: pointer;
+            overflow: hidden;
         }
-        .logo svg {
-            width: 20px;
-            height: 20px;
-            color: white;
+        .logo img {
+            width: 100%;
+            height: 100%;
+            display: block;
         }
         .logo-text {
             font-size: 18px;
@@ -457,7 +463,7 @@
     .pg-conv-del:hover { color: #dc2626; background: #fef2f2; }
     .pg-convs-hint { padding: 10px 14px; font-size: 11.5px; color: #9ca3af; border-top: 1px solid #f0f0f0; line-height: 1.6; }
     /* 右侧：对话主区 */
-    .pg-main { flex: 1; display: flex; flex-direction: column; min-width: 0; background: #fafafa; }
+    .pg-main { flex: 1; display: flex; flex-direction: column; min-width: 0; background: #fafafa; position: relative; }
     .pg-toolbar { display: flex; align-items: center; gap: 10px; padding: 12px 20px; background: #ffffff; border-bottom: 1px solid #f0f0f0; flex-wrap: wrap; }
     .pg-toolbar select { padding: 8px 12px; border: 1.5px solid #e5e7eb; border-radius: 10px; font-size: 13px; font-family: inherit; background: #fafafa; color: #1a1a1a; max-width: 320px; outline: none; }
     .pg-toolbar select:focus { border-color: #667eea; }
@@ -472,7 +478,10 @@
     .pg-syspanel textarea:focus { border-color: #667eea; }
     .pg-syspanel .row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
     .pg-syspanel .hint { font-size: 12px; color: #9ca3af; flex: 1; }
-    .pg-messages { flex: 1; overflow-y: auto; padding: 24px; scroll-behavior: smooth; }
+    .pg-messages { flex: 1; overflow-y: auto; padding: 24px; scroll-behavior: auto; }
+    .pg-scroll-btn { position: absolute; right: 32px; bottom: 104px; width: 38px; height: 38px; border-radius: 50%; border: 1px solid #e5e7eb; background: #fff; color: #4b5563; box-shadow: 0 4px 14px rgba(0,0,0,.14); display: none; align-items: center; justify-content: center; cursor: pointer; z-index: 20; transition: color .15s, border-color .15s; }
+    .pg-scroll-btn.show { display: flex; }
+    .pg-scroll-btn:hover { color: #667eea; border-color: #667eea; }
     .pg-empty { text-align: center; color: #9ca3af; padding: 80px 20px; }
     .pg-empty i { font-size: 44px; color: #e2e8f0; display: block; margin-bottom: 12px; }
     .pg-empty .t { font-size: 15px; color: #64748b; font-weight: 600; }
@@ -480,12 +489,45 @@
     .pg-msg { display: flex; gap: 12px; margin-bottom: 20px; }
     .pg-msg .avatar { width: 34px; height: 34px; border-radius: 50%; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; font-size: 14px; color: #fff; }
     .pg-msg.user .avatar { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
-    .pg-msg.assistant .avatar { background: #10b981; }
-    .pg-msg .bubble { max-width: min(760px, 78%); padding: 12px 16px; border-radius: 14px; font-size: 14px; line-height: 1.7; word-break: break-word; }
+    .pg-msg.assistant .avatar { background: linear-gradient(135deg, #5b6ee1 0%, #6d3fa0 100%); }
+    .pg-msg .bubble { width: fit-content; max-width: min(760px, 78%); padding: 12px 16px; border-radius: 14px; font-size: 14px; line-height: 1.7; word-break: break-word; }
     .pg-msg.user .bubble { background: #f0f2ff; color: #1f2937; border-top-left-radius: 4px; white-space: pre-wrap; }
     .pg-msg.assistant .bubble { background: #ffffff; color: #1f2937; border: 1px solid #eceef2; border-top-right-radius: 4px; white-space: pre-wrap; }
     .pg-msg .meta { font-size: 11.5px; color: #9ca3af; margin-top: 6px; }
     .pg-msg.error .bubble { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+    /* Markdown / 代码块 / LaTeX */
+    .pg-msg .bubble.md { white-space: normal; }
+    .pg-msg .bubble.md p { margin: 0 0 8px; }
+    .pg-msg .bubble.md p:last-child { margin-bottom: 0; }
+    .pg-msg .bubble.md h1, .pg-msg .bubble.md h2, .pg-msg .bubble.md h3 { margin: 12px 0 8px; line-height: 1.35; }
+    .pg-msg .bubble.md ul, .pg-msg .bubble.md ol { margin: 6px 0 8px; padding-left: 22px; }
+    .pg-msg .bubble.md pre { position: relative; background: #0f172a; color: #e2e8f0; border-radius: 10px; padding: 12px 14px; overflow: auto; margin: 8px 0; font-size: 12.5px; line-height: 1.6; }
+    .pg-msg .bubble.md pre code { background: none; padding: 0; color: inherit; font-family: 'JetBrains Mono', Consolas, monospace; }
+    .pg-msg .bubble.md code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 12.5px; font-family: 'JetBrains Mono', Consolas, monospace; }
+    .pg-msg .bubble.md table { border-collapse: collapse; margin: 8px 0; }
+    .pg-msg .bubble.md th, .pg-msg .bubble.md td { border: 1px solid #e5e7eb; padding: 6px 10px; }
+    .pg-msg .bubble.md img { max-width: 100%; border-radius: 8px; }
+    .pg-msg .bubble.md blockquote { border-left: 3px solid #d1d5db; margin: 8px 0; padding-left: 10px; color: #6b7280; }
+    .pg-msg .bubble.md .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
+    .pg-copy-btn { position: absolute; top: 6px; right: 6px; font-size: 11px; padding: 2px 8px; border-radius: 5px; border: 1px solid rgba(255,255,255,.25); background: rgba(255,255,255,.1); color: #e2e8f0; cursor: pointer; opacity: .75; transition: opacity .15s; }
+    .pg-copy-btn:hover { opacity: 1; background: rgba(255,255,255,.22); }
+    .pg-loadmore { text-align: center; font-size: 12px; color: #6b7280; padding: 8px 0; cursor: pointer; user-select: none; }
+    .pg-loadmore:hover { color: #4f46e5; }
+    /* SVG 可视化 */
+    .pg-svg { margin: 8px 0; border: 1px solid #eceef2; border-radius: 10px; background: #fff; overflow: hidden; }
+    .pg-svg-canvas { padding: 12px; overflow: auto; }
+    .pg-svg-canvas svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+    .pg-svg-bar { display: flex; gap: 8px; padding: 6px 10px; border-top: 1px solid #f0f0f0; background: #fafafa; }
+    .pg-svg-btn { font-size: 12px; padding: 3px 10px; border: 1px solid #e5e7eb; border-radius: 6px; background: #fff; color: #4b5563; cursor: pointer; }
+    .pg-svg-btn:hover { color: #667eea; border-color: #667eea; }
+    /* 思考过程折叠块 */
+    .pg-reasoning { margin-bottom: 8px; border: 1px solid #e5e7eb; border-radius: 10px; background: #fafafa; overflow: hidden; }
+    .pg-reasoning-head { display: flex; align-items: center; gap: 6px; padding: 8px 12px; font-size: 12.5px; color: #6b7280; cursor: pointer; user-select: none; }
+    .pg-reasoning-head i { transition: transform .15s; }
+    .pg-reasoning.collapsed .pg-reasoning-head i { transform: rotate(-90deg); }
+    .pg-reasoning-body { padding: 0 12px 10px; font-size: 13px; color: #6b7280; line-height: 1.65; white-space: pre-wrap; max-height: 320px; overflow: auto; }
+    .pg-reasoning.collapsed .pg-reasoning-body { display: none; }
+    .pg-reasoning-status { margin-left: auto; font-size: 11.5px; color: #9ca3af; }
     .pg-cursor { display: inline-block; width: 8px; height: 15px; background: #667eea; vertical-align: -2px; animation: pgblink 0.9s infinite; border-radius: 2px; }
     @keyframes pgblink { 0%,100% { opacity: 1; } 50% { opacity: 0.15; } }
     /* 底部输入区 */
@@ -496,8 +538,16 @@
     .pg-send { border: none; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: #fff; width: 48px; height: 48px; border-radius: 12px; cursor: pointer; font-size: 18px; display: flex; align-items: center; justify-content: center; transition: all 0.2s; flex: 0 0 auto; }
     .pg-send:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(102, 126, 234, 0.4); }
     .pg-send:disabled { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: none; }
+    .pg-send.pg-stop { background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%); }
+    .pg-send.pg-stop:hover { box-shadow: 0 6px 16px rgba(220, 38, 38, 0.4); }
     .pg-send .loading { width: 18px; height: 18px; border: 2px solid rgba(255,255,255,0.4); border-top-color: #fff; border-radius: 50%; animation: spin 0.7s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
+    .pg-attach-btn { border: 1.5px solid #e5e7eb; background: #fafafa; color: #6b7280; width: 48px; height: 48px; border-radius: 12px; cursor: pointer; font-size: 18px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+    .pg-attach-btn:hover { border-color: #667eea; color: #667eea; }
+    .pg-attach-chips { max-width: 900px; margin: 0 auto 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+    .pg-chip { display: flex; align-items: center; gap: 6px; background: #f3f4f6; border: 1px solid #e5e7eb; border-radius: 8px; padding: 4px 8px; font-size: 12px; color: #374151; }
+    .pg-chip img { width: 32px; height: 32px; object-fit: cover; border-radius: 5px; }
+    .pg-chip .x { cursor: pointer; color: #9ca3af; }
     .pg-input-hint { max-width: 900px; margin: 8px auto 0; font-size: 11.5px; color: #b0b7c3; text-align: center; }
     @media (max-width: 900px) { .pg-convs { display: none; } .pg-wrap { left: 0; } }
 </style>
@@ -508,9 +558,7 @@
     <nav class="navbar">
         <div class="navbar-left">
             <div class="logo" data-nav="/dashboard">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
+                <img src="/static/logo.svg" alt="APIProxy" width="36" height="36">
             </div>
             <span class="logo-text" data-nav="/dashboard">Cloud LLM API 代理</span>
         </div>
@@ -564,6 +612,19 @@
         <div class="pg-main">
             <div class="pg-toolbar">
                 <select id="pgModel" title="模型"></select>
+                <label id="pgThinkWrap" style="display:none;align-items:center;gap:4px;font-size:12.5px;color:#374151;cursor:pointer;"><input type="checkbox" id="pgThink">思考</label>
+                <select id="pgEffort" title="思考强度" style="display:none;font-size:12.5px;padding:4px 6px;border:1px solid #e5e7eb;border-radius:6px;background:#fff;"></select>
+                <span id="pgCapsHint" style="font-size:12px;color:#9ca3af;"></span>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:#374151;cursor:pointer;"><input type="checkbox" id="pgFetch">抓取网页</label>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:#374151;cursor:pointer;"><input type="checkbox" id="pgSearch">联网搜索</label>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:#374151;" title="回答的最大 token 数。回答在中途停住时，调高此项。">最大输出
+                    <select id="pgMaxTok" style="font-size:12.5px;padding:3px 4px;border:1px solid #e5e7eb;border-radius:6px;background:#fff;">
+                        <option value="2048">2048</option>
+                        <option value="4096">4096</option>
+                        <option value="8192" selected>8192</option>
+                        <option value="16384">16384</option>
+                    </select>
+                </label>
                 <button class="pg-tool-btn" data-action="pgToggleSys"><i class="bi bi-magic"></i>系统提示词</button>
                 <button class="pg-tool-btn warn" data-action="pgClearCtx" id="pgClearBtn"><i class="bi bi-eraser"></i>清空上下文</button>
                 <span style="flex:1"></span>
@@ -583,8 +644,14 @@
                     <div class="s">选择模型后发送消息；完整链路（映射/负载均衡/计费）与正式 API 一致，照常扣费。</div>
                 </div>
             </div>
+            <button id="pgScrollBtn" class="pg-scroll-btn" data-action="pgScrollToBottom" title="回到底部">
+                <i class="bi bi-arrow-down"></i>
+            </button>
             <div class="pg-inputbar">
+                <div class="pg-attach-chips" id="pgAttachChips"></div>
                 <div class="pg-input-inner">
+                    <button class="pg-attach-btn" id="pgAttachBtn" type="button" title="添加附件" style="display:none;" data-action="pgPickFile"><i class="bi bi-paperclip"></i></button>
+                    <input type="file" id="pgFileInput" multiple accept="image/*,audio/*" style="display:none;">
                     <textarea id="pgInput" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
                     <button class="pg-send" id="pgSendBtn" data-action="pgSend"><i class="bi bi-send"></i></button>
                 </div>
@@ -613,7 +680,7 @@
         }
 
     // ===== 调用模型（Playground）逻辑 =====
-    var pgState = { convs: [], curId: null, models: [], streaming: false, msgCount: 0 };
+    var pgState = { convs: [], curId: null, models: [], modelCaps: {}, files: [], streaming: false, msgCount: 0, abortCtrl: null, streamReqId: '', stopRequested: false };
 
     function pgEsc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
 
@@ -636,19 +703,86 @@
 
     async function pgLoadModels() {
         try {
-            const d = await pgApi('/api/models');
-            pgState.models = (d.data || []).map(x => x.id).sort();
+            const d = await pgApi('/api/playground/models');
+            const items = d.data || [];
+            pgState.modelCaps = {};
+            items.forEach(x => { pgState.modelCaps[x.id] = x; });
+            pgState.models = items.map(x => x.id).sort();
             const sel = document.getElementById('pgModel');
             sel.innerHTML = '';
             if (!pgState.models.length) {
                 const o = document.createElement('option'); o.value = ''; o.textContent = '（暂无可用模型）';
-                sel.appendChild(o); sel.disabled = true; return;
+                sel.appendChild(o); sel.disabled = true; pgUpdateModelCaps(); return;
             }
             pgState.models.forEach(m => {
                 const o = document.createElement('option'); o.value = m; o.textContent = m; sel.appendChild(o);
             });
+            pgUpdateModelCaps();
         } catch (e) { pgToast('模型列表加载失败：' + e.message, false); }
     }
+
+    const PG_EFFORT_LABELS = { low: '低', medium: '中', high: '高', ultra: '超高', extreme: '极致' };
+    function pgUpdateModelCaps() {
+        const sel = document.getElementById('pgModel');
+        const caps = ((pgState.modelCaps || {})[sel && sel.value]) || { modalities: ['text'], thinking: false, thinking_efforts: [] };
+        const hint = document.getElementById('pgCapsHint');
+        if (hint) {
+            const names = { text: '文本', image: '图片', audio: '音频', video: '视频', file: '文件' };
+            const mods = (caps.modalities || ['text']).map(m => names[m] || m).join(' · ');
+            hint.textContent = mods + (caps.thinking ? ' · 思考' : '');
+        }
+        const wrap = document.getElementById('pgThinkWrap');
+        const eff = document.getElementById('pgEffort');
+        if (wrap) wrap.style.display = caps.thinking ? 'inline-flex' : 'none';
+        if (eff) {
+            eff.innerHTML = '';
+            if (caps.thinking) {
+                const def = document.createElement('option'); def.value = ''; def.textContent = '强度：默认'; eff.appendChild(def);
+                (caps.thinking_efforts || []).forEach(e => {
+                    const o = document.createElement('option'); o.value = e; o.textContent = '强度：' + (PG_EFFORT_LABELS[e] || e); eff.appendChild(o);
+                });
+                eff.style.display = 'inline-block';
+            } else {
+                eff.style.display = 'none';
+            }
+        }
+        const think = document.getElementById('pgThink');
+        if (think && !caps.thinking) think.checked = false;
+        const attach = document.getElementById('pgAttachBtn');
+        const fileInput = document.getElementById('pgFileInput');
+        // 文本附件前端读取随请求携带；图片按模型是否支持 image 模态决定是否可选。
+        if (attach) attach.style.display = 'flex';
+        if (fileInput) {
+            const _acc = ['.txt,.md,.markdown,.json,.csv,.tsv,.yaml,.yml,.xml,.html,.htm,.svg,.tex,' +
+                '.py,.js,.ts,.java,.go,.rs,.c,.h,.cpp,.css,.sql,.sh,.log,.ini,.toml'];
+            if ((caps.modalities || ['text']).indexOf('image') >= 0) _acc.push('image/*');
+            fileInput.setAttribute('accept', _acc.join(','));
+        }
+    }
+
+    function pgPickFile() { const f = document.getElementById('pgFileInput'); if (f) f.click(); }
+    function pgRenderChips() {
+        const box = document.getElementById('pgAttachChips');
+        if (!box) return;
+        box.innerHTML = '';
+        (pgState.files || []).forEach(function (f, i) {
+            const d = document.createElement('div');
+            d.className = 'pg-chip';
+            if (f.kind === 'image' && f.dataUrl) {
+                const img = document.createElement('img'); img.src = f.dataUrl; d.appendChild(img);
+            } else {
+                const ic = document.createElement('i'); ic.className = 'bi bi-file-earmark-text'; d.appendChild(ic);
+            }
+            const sp = document.createElement('span');
+            sp.textContent = f.name;
+            d.appendChild(sp);
+            const x = document.createElement('span'); x.className = 'x'; x.textContent = '×';
+            x.setAttribute('data-action', 'pgRemoveFile'); x.setAttribute('data-args', String(i));
+            d.appendChild(x);
+            box.appendChild(d);
+        });
+    }
+    function pgRemoveFile(i) { pgState.files.splice(Number(i), 1); pgRenderChips(); }
 
     async function pgLoadConvs() {
         const d = await pgApi('/api/playground/conversations');
@@ -681,14 +815,19 @@
     async function pgSelectConv(id) {
         if (pgState.streaming) { pgToast('请等待当前回复完成', false); return; }
         pgState.curId = id;
+        pgState.files = [];
+        pgRenderChips();
         pgRenderConvs();
         const conv = pgState.convs.find(c => c.id === id);
         const sel = document.getElementById('pgModel');
         if (conv && conv.model && Array.from(sel.options).some(o => o.value === conv.model)) sel.value = conv.model;
         document.getElementById('pgSysText').value = (conv && conv.system_prompt) || '';
-        const d = await pgApi('/api/playground/conversations/' + id + '/messages');
+        const d = await pgApi('/api/playground/conversations/' + id + '/messages?limit=50');
+        pgState.hasMore = !!d.has_more;
+        pgState.oldestId = (d.messages && d.messages.length) ? d.messages[0].id : null;
+        pgState.msgCount = (d.total != null) ? d.total : (d.messages ? d.messages.length : 0);
         pgRenderMessages(d.messages || []);
-        pgUpdateCtxInfo(d.messages ? d.messages.length : 0);
+        pgUpdateCtxInfo(pgState.msgCount);
     }
 
     function pgRenderMessages(msgs) {
@@ -700,11 +839,156 @@
                 '<div class="s">选择模型后发送消息；完整链路（映射/负载均衡/计费）与正式 API 一致，照常扣费。</div></div>';
             return;
         }
+        if (pgState.hasMore) {
+            const more = document.createElement('div');
+            more.className = 'pg-loadmore';
+            more.textContent = '↑ 加载更早的消息';
+            more.setAttribute('data-action', 'pgLoadMore');
+            box.appendChild(more);
+        }
         msgs.forEach(m => pgAppendBubble(m.role, m.content, null, false));
-        pgScrollBottom();
+        pgScrollBottom(true);
     }
 
-    function pgAppendBubble(role, text, meta, streaming) {
+    async function pgLoadMore() {
+        if (!pgState.curId || !pgState.oldestId) return;
+        const box = document.getElementById('pgMessages');
+        const prevHeight = box.scrollHeight;
+        const prevTop = box.scrollTop;
+        const d = await pgApi('/api/playground/conversations/' + pgState.curId + '/messages?limit=50&before_id=' + pgState.oldestId);
+        const msgs = d.messages || [];
+        pgState.hasMore = !!d.has_more;
+        if (msgs.length) pgState.oldestId = msgs[0].id;
+        const old = box.querySelector('.pg-loadmore');
+        if (old) old.remove();
+        for (let i = msgs.length - 1; i >= 0; i--) {
+            pgAppendBubble(msgs[i].role, msgs[i].content, null, false, true);
+        }
+        if (pgState.hasMore) {
+            const more = document.createElement('div');
+            more.className = 'pg-loadmore';
+            more.textContent = '↑ 加载更早的消息';
+            more.setAttribute('data-action', 'pgLoadMore');
+            box.insertBefore(more, box.firstChild);
+        }
+        box.scrollTop = box.scrollHeight - prevHeight + prevTop;
+    }
+
+    var _pgMd = null;
+    function pgGetMd() {
+        if (_pgMd) return _pgMd;
+        if (typeof markdownit === 'undefined') return null;
+        _pgMd = markdownit({ html: false, linkify: true, breaks: true });
+        if (typeof texmath !== 'undefined' && typeof katex !== 'undefined') {
+            _pgMd.use(texmath, { engine: katex, delimiters: 'dollars', katexOptions: { throwOnError: false } });
+        }
+        return _pgMd;
+    }
+
+    function pgRenderMarkdown(el, text) {
+        if (!el) return;
+        const src = text || '';
+        const md = pgGetMd();
+        if (!md || typeof DOMPurify === 'undefined') {
+            el.classList.remove('md');
+            el.textContent = src;
+            return;
+        }
+        let html;
+        try {
+            html = md.render(src);
+        } catch (e) {
+            el.classList.remove('md');
+            el.textContent = src;
+            return;
+        }
+        el.innerHTML = DOMPurify.sanitize(html, { USE_PROFILES: { html: true, mathMl: true, svg: true } });
+        el.classList.add('md');
+        pgEnhanceSvg(el);
+        el.querySelectorAll('pre').forEach(function (pre) {
+            if (pre.querySelector('.pg-copy-btn')) return;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'pg-copy-btn';
+            btn.textContent = '复制';
+            btn.addEventListener('click', function () {
+                const code = pre.querySelector('code');
+                const txt = code ? code.innerText : pre.innerText;
+                const done = function () { btn.textContent = '已复制'; setTimeout(function () { btn.textContent = '复制'; }, 1200); };
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(txt).then(done).catch(function () {});
+                } else {
+                    const ta = document.createElement('textarea');
+                    ta.value = txt; document.body.appendChild(ta); ta.select();
+                    try { document.execCommand('copy'); done(); } catch (e) {}
+                    document.body.removeChild(ta);
+                }
+            });
+            pre.appendChild(btn);
+        });
+    }
+
+    // 把 ```svg / ```xml 代码块渲染为可视图（DOMPurify SVG 白名单净化，禁脚本/foreignObject）
+    function pgEnhanceSvg(root) {
+        if (!root || typeof DOMPurify === 'undefined') return;
+        root.querySelectorAll('pre > code').forEach(function (code) {
+            const raw = (code.textContent || '').trim();
+            if (!/<svg[\s>]/i.test(raw)) return;
+            const cls = code.className || '';
+            const looksSvg = raw.slice(0, 4).toLowerCase() === '<svg';
+            if (!/language-(svg|xml|html)/i.test(cls) && !looksSvg) return;
+            let clean = '';
+            try {
+                clean = DOMPurify.sanitize(raw, {
+                    USE_PROFILES: { svg: true, svgFilters: true },
+                    FORBID_TAGS: ['script', 'foreignobject'],
+                    FORBID_ATTR: ['onload', 'onclick', 'onerror', 'onmouseover']
+                });
+            } catch (e) { return; }
+            if (!/<svg[\s>]/i.test(clean)) return;
+            const pre = code.parentElement;
+            const wrap = document.createElement('div');
+            wrap.className = 'pg-svg';
+            const canvas = document.createElement('div');
+            canvas.className = 'pg-svg-canvas';
+            canvas.innerHTML = clean;
+            wrap.appendChild(canvas);
+            const bar = document.createElement('div');
+            bar.className = 'pg-svg-bar';
+            const dl = document.createElement('button');
+            dl.type = 'button'; dl.className = 'pg-svg-btn'; dl.textContent = '下载 SVG';
+            dl.addEventListener('click', function () {
+                try {
+                    const blob = new Blob([clean], { type: 'image/svg+xml;charset=utf-8' });
+                    const a = document.createElement('a');
+                    a.href = URL.createObjectURL(blob);
+                    a.download = 'diagram.svg';
+                    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+                    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1500);
+                } catch (e) {}
+            });
+            const cp = document.createElement('button');
+            cp.type = 'button'; cp.className = 'pg-svg-btn'; cp.textContent = '复制源码';
+            cp.addEventListener('click', function () {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(raw).then(function () {
+                        cp.textContent = '已复制';
+                        setTimeout(function () { cp.textContent = '复制源码'; }, 1200);
+                    }).catch(function () {});
+                }
+            });
+            bar.appendChild(dl); bar.appendChild(cp);
+            wrap.appendChild(bar);
+            pre.replaceWith(wrap);
+        });
+    }
+
+    function pgToggleReasoning(el) {
+        const box = (el && el.closest) ? el.closest('.pg-reasoning') : null;
+        if (box) box.classList.toggle('collapsed');
+    }
+
+    function pgAppendBubble(role, text, meta, streaming, prepend) {
         const box = document.getElementById('pgMessages');
         const empty = document.getElementById('pgEmpty');
         if (empty) empty.remove();
@@ -715,10 +999,31 @@
         av.className = 'avatar';
         av.innerHTML = role === 'user' ? '<i class="bi bi-person"></i>' : '<i class="bi bi-cpu"></i>';
         const col = document.createElement('div');
-        col.style.cssText = 'max-width:100%;min-width:0;';
+        col.style.cssText = 'flex:1 1 auto;max-width:100%;min-width:0;';
         const bub = document.createElement('div');
         bub.className = 'bubble';
-        bub.textContent = text || '';
+        if (Array.isArray(text)) {
+            bub.classList.add('md');
+            text.forEach(function (p) {
+                if (!p || typeof p !== 'object') return;
+                if (p.type === 'text') {
+                    const sp = document.createElement('div'); sp.textContent = p.text || ''; bub.appendChild(sp);
+                } else if (p.type === 'image_url') {
+                    const img = document.createElement('img');
+                    img.src = (p.image_url && p.image_url.url) || '';
+                    img.style.maxWidth = '100%'; img.style.borderRadius = '8px'; img.style.marginTop = '6px';
+                    bub.appendChild(img);
+                } else {
+                    const chip = document.createElement('div');
+                    chip.className = 'pg-chip'; chip.textContent = '📎 附件';
+                    bub.appendChild(chip);
+                }
+            });
+        } else if (role === 'user' || role === 'error' || streaming) {
+            bub.textContent = text || '';
+        } else {
+            pgRenderMarkdown(bub, text || '');
+        }
         if (streaming) bub.insertAdjacentHTML('beforeend', '<span class="pg-cursor"></span>');
         col.appendChild(bub);
         if (meta) {
@@ -728,18 +1033,47 @@
             col.appendChild(mt);
         }
         wrap.appendChild(av); wrap.appendChild(col);
-        box.appendChild(wrap);
+        if (prepend) box.insertBefore(wrap, box.firstChild); else box.appendChild(wrap);
         pgScrollBottom();
         return bub;
     }
 
-    function pgScrollBottom() {
+    function pgScrollBottom(force) {
         const box = document.getElementById('pgMessages');
-        box.scrollTop = box.scrollHeight;
+        if (!box) return;
+        const near = (box.scrollHeight - box.scrollTop - box.clientHeight) < 120;
+        if (force || near) box.scrollTop = box.scrollHeight;
+        pgUpdateScrollBtn();
+    }
+
+    // 不在底部时显示「回到底部」按钮
+    function pgUpdateScrollBtn() {
+        const box = document.getElementById('pgMessages');
+        const btn = document.getElementById('pgScrollBtn');
+        if (!box || !btn) return;
+        const gap = box.scrollHeight - box.scrollTop - box.clientHeight;
+        btn.classList.toggle('show', gap > 80 && box.scrollHeight > box.clientHeight + 40);
+    }
+
+    function pgScrollToBottom() {
+        const box = document.getElementById('pgMessages');
+        if (!box) return;
+        box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
     }
 
     function pgUpdateCtxInfo(n) {
         document.getElementById('pgCtxInfo').textContent = n ? ('上下文 ' + n + ' 条') : '';
+    }
+
+    async function pgRefreshBalance() {
+        try {
+            const r = await fetch('/userinfo');
+            if (!r.ok) return;
+            const d = await r.json();
+            if (d && d.username) {
+                document.getElementById('balenceAmount').textContent = '¥' + Number(d.balence || 0).toFixed(2);
+            }
+        } catch (e) {}
     }
 
     async function pgNewConv(silent) {
@@ -751,8 +1085,11 @@
             const c = d.conversation;
             pgState.convs.unshift(c);
             pgState.curId = c.id;
+            pgState.files = [];
+            pgRenderChips();
             pgRenderConvs();
             pgRenderMessages([]);
+            pgState.msgCount = 0;
             pgUpdateCtxInfo(0);
             document.getElementById('pgSysText').value = '';
             if (!silent) pgSelectConv(c.id);
@@ -777,6 +1114,7 @@
         try {
             await pgApi('/api/playground/conversations/' + pgState.curId + '/clear', { method: 'POST' });
             pgRenderMessages([]);
+            pgState.msgCount = 0;
             pgUpdateCtxInfo(0);
             pgToast('上下文已清空');
         } catch (e) { pgToast('清空失败：' + e.message, false); }
@@ -798,35 +1136,163 @@
     }
 
     // 解析上游流式响应（POST + SSE 手工解析）
+    // 停止生成：优先走显式端点（服务端立刻关上游，SSE 平滑收尾）；
+    // 端点不可用时退回「直接断开连接」——这才是 OpenAI/Anthropic 兼容协议里的标准中断方式。
+    async function pgStop() {
+        if (!pgState.streaming || pgState.stopRequested) return;
+        pgState.stopRequested = true;
+        const rid = pgState.streamReqId;
+        let ok = false;
+        if (rid) {
+            try {
+                const r = await fetch('/api/playground/chat/stop', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ request_id: rid })
+                });
+                ok = r.ok;
+            } catch (e) {}
+        }
+        if (!ok) {
+            if (pgState.abortCtrl) { try { pgState.abortCtrl.abort(); } catch (e) {} }
+            return;
+        }
+        // 兜底：3s 内流还没收尾就强制断开，避免界面卡在「正在停止」
+        setTimeout(function () {
+            if (pgState.streaming && pgState.abortCtrl) {
+                try { pgState.abortCtrl.abort(); } catch (e) {}
+            }
+        }, 3000);
+    }
+
     async function pgSend() {
-        if (pgState.streaming) return;
+        // 生成中再点发送 = 停止（与工具栏停止按钮同一入口）
+        if (pgState.streaming) { pgStop(); return; }
         const input = document.getElementById('pgInput');
         const btn = document.getElementById('pgSendBtn');
-        const content = input.value.trim();
-        if (!content) return;
+        let content = input.value.trim();
+        const _files = (pgState.files || []);
+        const _texts = _files.filter(function (f) { return f.kind === 'text'; });
+        const _imgs = _files.filter(function (f) { return f.kind === 'image'; });
+        if (!content && !_files.length) return;
+        if (!content && _files.length) content = _imgs.length ? '请看这张图。' : '请阅读我提供的附件并据此回答。';
+        // 图片：仅当模型声明支持 image 模态时走多模态 image_url（内联 data URL，不落盘）
+        let _reqContent = content;
+        if (_imgs.length) {
+            const _caps = (pgState.modelCaps || {})[document.getElementById('pgModel').value] || {};
+            if ((_caps.modalities || []).indexOf('image') >= 0) {
+                const _parts = [];
+                if (content) _parts.push({ type: 'text', text: content });
+                _imgs.forEach(function (f) { _parts.push({ type: 'image_url', image_url: { url: f.dataUrl } }); });
+                _reqContent = _parts;
+            } else {
+                pgToast('当前模型不支持图片输入，已忽略图片', false);
+            }
+        }
         if (!pgState.curId) { await pgNewConv(true); }
         const model = document.getElementById('pgModel').value;
         if (!model) { pgToast('暂无可用模型，请先在管理端配置上游', false); return; }
 
         pgState.streaming = true;
-        btn.disabled = true;
-        btn.innerHTML = '<span class="loading"></span>';
+        pgState.stopRequested = false;
+        // 生成中按钮变成「停止」：打断走标准语义（断开 SSE / 通知服务端收手上游）
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-stop-fill"></i>';
+        btn.classList.add('pg-stop');
+        btn.title = '停止生成';
         input.value = '';
         input.style.height = 'auto';
 
-        pgAppendBubble('user', content, null, false);
+        pgAppendBubble('user', _reqContent, null, false);
         const bub = pgAppendBubble('assistant', '', null, true);
         pgScrollBottom();
 
         let acc = '';
         let reasoning = '';
-        const setBubble = (t) => { bub.textContent = t; bub.insertAdjacentHTML('beforeend', '<span class="pg-cursor"></span>'); pgScrollBottom(); };
+        let _renderTimer = null;
+        let _renderPending = null;
+        const setBubble = (t) => {
+            _renderPending = t;
+            if (_renderTimer) return;
+            _renderTimer = setTimeout(function () {
+                _renderTimer = null;
+                if (_renderPending != null) {
+                    pgRenderMarkdown(bub, _renderPending);
+                    bub.insertAdjacentHTML('beforeend', '<span class="pg-cursor"></span>');
+                    pgScrollBottom();
+                }
+            }, 150);
+        };
+
+        // 思考过程：独立可折叠区块（思考在上、回答在下）
+        let _reasonBox = null, _reasonBody = null, _reasonStatus = null;
+        const ensureReasonBox = () => {
+            if (_reasonBox) return;
+            const col = bub.parentElement;
+            _reasonBox = document.createElement('div');
+            _reasonBox.className = 'pg-reasoning';
+            _reasonBox.innerHTML =
+                '<div class="pg-reasoning-head" data-action="pgToggleReasoning" data-arg-this>' +
+                '<i class="bi bi-chevron-down"></i><span>思考过程</span>' +
+                '<span class="pg-reasoning-status">思考中…</span></div>' +
+                '<div class="pg-reasoning-body"></div>';
+            col.insertBefore(_reasonBox, bub);
+            _reasonBody = _reasonBox.querySelector('.pg-reasoning-body');
+            _reasonStatus = _reasonBox.querySelector('.pg-reasoning-status');
+        };
+        const appendReasoning = (r) => {
+            reasoning += r;
+            ensureReasonBox();
+            _reasonBody.textContent = reasoning;
+            pgScrollBottom();
+        };
+        const finishReasoning = () => {
+            if (!_reasonBox || _reasonBox.classList.contains('done')) return;
+            _reasonBox.classList.add('done', 'collapsed');
+            if (_reasonStatus) _reasonStatus.textContent = '已深度思考';
+        };
 
         try {
+            const _think = document.getElementById('pgThink');
+            const _eff = document.getElementById('pgEffort');
+            const _payload = { conversation_id: pgState.curId, content: _reqContent, model: model, stream: true };
+            // 中断句柄：停止时凭它让服务端立刻收手上游
+            // （协议层的标准中断仍是「客户端断开 SSE」，这条只是页面侧的显式通道）
+            const _rid = (window.crypto && window.crypto.randomUUID)
+                ? window.crypto.randomUUID()
+                : ('pg-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+            _payload.request_id = _rid;
+            pgState.streamReqId = _rid;
+            if (_think && _think.checked && _eff && _eff.value) _payload.reasoning_effort = _eff.value;
+            // 最大输出：显式下发，避免上游用很小的默认值（部分上游默认仅 2048）
+            const _maxEl = document.getElementById('pgMaxTok');
+            const _maxReq = _maxEl && _maxEl.value ? parseInt(_maxEl.value, 10) : null;
+            if (_maxReq) _payload.max_tokens = _maxReq;
+            if (_texts.length) {
+                const _parts = [];
+                let _total = 0;
+                _texts.forEach(function (f) {
+                    if (f.text == null) return;
+                    const remain = 60000 - _total;
+                    if (remain <= 0) return;
+                    const chunk = f.text.slice(0, Math.min(20000, remain));
+                    _total += chunk.length;
+                    _parts.push('--- 附件：' + f.name + ' ---\n' + chunk);
+                });
+                if (_parts.length) _payload.file_context = _parts.join('\n\n');
+            }
+            const _tools = [];
+            const _fetchEl = document.getElementById('pgFetch');
+            const _searchEl = document.getElementById('pgSearch');
+            if (_fetchEl && _fetchEl.checked) _tools.push({ type: 'apx_web_fetch' });
+            if (_searchEl && _searchEl.checked) _tools.push({ type: 'apx_web_search' });
+            if (_tools.length) _payload.tools = _tools;
+            pgState.abortCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
             const resp = await fetch('/api/playground/chat', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ conversation_id: pgState.curId, content: content, model: model, stream: true })
+                body: JSON.stringify(_payload),
+                signal: pgState.abortCtrl ? pgState.abortCtrl.signal : undefined
             });
             if (!resp.ok) {
                 let d = {};
@@ -836,6 +1302,9 @@
             const reader = resp.body.getReader();
             const dec = new TextDecoder();
             let buf = '', doneAll = false;
+            // 截断判定：优先看 finish_reason，其次看实际消耗 token 是否顶到请求上限
+            // （部分上游被 max_tokens 截断时仍错误地返回 finish_reason=stop）
+            let _finish = '', _usedOut = null;
             while (!doneAll) {
                 const { done, value } = await reader.read();
                 if (done) break;
@@ -850,6 +1319,16 @@
                         if (payload === '[DONE]') { doneAll = true; break; }
                         let obj;
                         try { obj = JSON.parse(payload); } catch (e) { continue; }
+                        // 流式期间 HTTP 头已发出，业务错误（余额不足 402 / 预算超限）只能走 SSE 载荷
+                        if (obj.error && typeof obj.error === 'string') {
+                            if (obj.code === 'insufficient_balance') {
+                                throw new Error('余额不足，请充值后再试。' + obj.error);
+                            }
+                            if (obj.code === 'budget_exceeded') {
+                                throw new Error('已达本月消费预算上限。' + obj.error);
+                            }
+                            throw new Error(obj.error);
+                        }
                         if (obj.__pg_error__) { throw new Error(obj.__pg_error__); }
                         if (obj.__pg_meta__) {
                             const m = obj.__pg_meta__;
@@ -858,26 +1337,52 @@
                             bub.parentElement.querySelector('.meta')?.remove();
                             const mt = document.createElement('div'); mt.className = 'meta'; mt.textContent = meta;
                             bub.parentElement.appendChild(mt);
+                            pgRefreshBalance();
                             continue;
                         }
                         const ch = obj.choices && obj.choices[0];
+                        if (ch && ch.finish_reason) _finish = ch.finish_reason;
+                        if (obj.usage && obj.usage.completion_tokens != null) {
+                            _usedOut = obj.usage.completion_tokens;
+                        }
                         let piece = '';
                         if (ch && ch.delta && ch.delta.content) piece = ch.delta.content;
                         else if (ch && ch.message && ch.message.content) piece = ch.message.content;
                         else if (typeof ch?.text === 'string') piece = ch.text;
-                        if (piece) { acc += piece; setBubble(acc); }
-                        else {
-                            // content 为空时展示思考内容（reasoning 模型兜底）
-                            const rpiece = (ch && ch.delta && ch.delta.reasoning_content) ||
-                                           (ch && ch.message && ch.message.reasoning_content) || '';
-                            if (rpiece) { reasoning += rpiece; if (!acc) setBubble('（思考中）' + reasoning); }
-                        }
+                        // 思考内容（DeepSeek reasoning_content / OpenAI o 系列 reasoning）
+                        const rpiece = (ch && ch.delta && (ch.delta.reasoning_content || ch.delta.reasoning)) ||
+                                       (ch && ch.message && (ch.message.reasoning_content || ch.message.reasoning)) || '';
+                        if (rpiece) appendReasoning(rpiece);
+                        if (piece) { acc += piece; finishReasoning(); setBubble(acc); }
                     }
                 }
             }
-            if (acc) bub.textContent = acc;
-            else if (reasoning) bub.textContent = '（思考内容）' + reasoning;
-            else bub.textContent = '（空响应）';
+            if (_renderTimer) { clearTimeout(_renderTimer); _renderTimer = null; }
+            _renderPending = null;
+            if (reasoning) finishReasoning();
+            if (acc) pgRenderMarkdown(bub, acc);
+            else if (reasoning) bub.textContent = '（无回答内容）';
+            else bub.textContent = pgState.stopRequested ? '（已停止）' : '（空响应）';
+            // 截断提示：上游因输出上限停止时明确告知，避免「输出到一半突然没了」的困惑。
+            // 判定同时覆盖「finish_reason=length」和「实际用量顶到请求上限」两种情形
+            // （部分上游截断时仍错误返回 stop，只能用用量兜底）。
+            const _hitCap = _maxReq && _usedOut != null && _usedOut >= _maxReq;
+            if (pgState.stopRequested) {
+                // 用户主动停止：不提示「被截断」，明确告知是手动中断
+                const hint = document.createElement('div');
+                hint.className = 'meta pg-stopped';
+                hint.textContent = '已停止生成';
+                bub.parentElement.appendChild(hint);
+            } else if (_finish === 'length' || _hitCap) {
+                const hint = document.createElement('div');
+                hint.className = 'meta pg-trunc';
+                hint.style.color = '#b45309';
+                hint.textContent = '回答已达最大输出长度（' +
+                    (_usedOut != null ? _usedOut : _maxReq) + ' / ' + (_maxReq || '上游默认') +
+                    ' token）被截断。可调高工具栏「最大输出」后重新提问。';
+                bub.parentElement.querySelectorAll('.pg-trunc').forEach(function (n) { n.remove(); });
+                bub.parentElement.appendChild(hint);
+            }
             pgState.msgCount += 2;
             pgUpdateCtxInfo(pgState.msgCount);
             // 刷新会话列表（标题/排序可能变化）
@@ -887,13 +1392,34 @@
                 pgRenderConvs();
             } catch (e) {}
         } catch (e) {
-            bub.textContent = '请求失败：' + e.message;
-            bub.parentElement.parentElement.classList.add('error');
+            if (e && e.name === 'AbortError') {
+                // 主动停止（连接被切断）：保留已渲染内容并标注，不显示为请求失败
+                if (_renderTimer) { clearTimeout(_renderTimer); _renderTimer = null; }
+                _renderPending = null;
+                if (reasoning) finishReasoning();
+                if (acc) pgRenderMarkdown(bub, acc);
+                else if (!reasoning) bub.textContent = '（已停止）';
+                if (!bub.parentElement.querySelector('.pg-stopped')) {
+                    const hint = document.createElement('div');
+                    hint.className = 'meta pg-stopped';
+                    hint.textContent = '已停止生成';
+                    bub.parentElement.appendChild(hint);
+                }
+            } else {
+                bub.textContent = '请求失败：' + e.message;
+                bub.parentElement.parentElement.classList.add('error');
+            }
         } finally {
             pgState.streaming = false;
+            pgState.abortCtrl = null;
+            pgState.streamReqId = '';
             btn.disabled = false;
             btn.innerHTML = '<i class="bi bi-send"></i>';
+            btn.classList.remove('pg-stop');
+            btn.title = '';
             pgScrollBottom();
+            // 计费落库可能略滞后，稍等再刷新一次余额（兜底，不依赖 __pg_meta__）
+            setTimeout(pgRefreshBalance, 600);
         }
     }
 
@@ -904,10 +1430,48 @@
     window.pgToggleSys = pgToggleSys;
     window.pgSaveSys = pgSaveSys;
     window.pgSend = pgSend;
+    window.pgScrollToBottom = pgScrollToBottom;
 
+    // 模型切换：刷新能力提示与思考控件
+    document.getElementById('pgModel').addEventListener('change', pgUpdateModelCaps);
+    // 消息区滚动：控制「回到底部」按钮显隐
+    document.getElementById('pgMessages').addEventListener('scroll', pgUpdateScrollBtn);
+    // 附件选择：读为 dataURL，按模型支持的模态筛选
+    const PG_TEXT_EXT = /\.(txt|md|markdown|rst|log|csv|tsv|json|jsonl|ya?ml|toml|ini|cfg|conf|xml|html?|svg|tex|py|js|mjs|cjs|ts|tsx|jsx|vue|java|kt|go|rs|c|h|cpp|hpp|cs|rb|php|sh|bash|ps1|bat|cmd|sql|css|scss|less|lua|r|m)$/i;
+    document.getElementById('pgFileInput').addEventListener('change', async function () {
+        const picked = Array.from(this.files || []);
+        this.value = '';
+        for (const f of picked) {
+            try {
+                if (f.type.indexOf('image/') === 0) {
+                    if (f.size > 5 * 1024 * 1024) { pgToast('图片过大（>5MB）：' + f.name, false); continue; }
+                    const dataUrl = await new Promise(function (res, rej) {
+                        const r = new FileReader();
+                        r.onload = function () { res(r.result); };
+                        r.onerror = rej;
+                        r.readAsDataURL(f);
+                    });
+                    pgState.files.push({ kind: 'image', name: f.name, size: f.size, dataUrl: dataUrl });
+                } else if (PG_TEXT_EXT.test(f.name)) {
+                    if (f.size > 2 * 1024 * 1024) { pgToast('文件过大（>2MB）：' + f.name, false); continue; }
+                    const text = await f.text();
+                    pgState.files.push({ kind: 'text', name: f.name, size: f.size, text: text.slice(0, 20000) });
+                } else {
+                    pgToast('已忽略二进制文件：' + f.name, false);
+                }
+            } catch (e) {
+                pgToast('读取失败：' + f.name, false);
+            }
+        }
+        pgRenderChips();
+    });
     // 输入框：Enter 发送 / Shift+Enter 换行，自动增高
     document.getElementById('pgInput').addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); pgSend(); }
+        if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            // 生成中按 Enter 不触发停止，避免误触（停止只走按钮）
+            if (!pgState.streaming) pgSend();
+        }
     });
     document.getElementById('pgInput').addEventListener('input', function () {
         this.style.height = 'auto';
@@ -919,7 +1483,7 @@
         try {
             const d = await window.getUserInfo();
             if (d && d.username) {
-                document.getElementById('balenceAmount').textContent = '¥' + Number(d.balence || 0).toFixed(6);
+                document.getElementById('balenceAmount').textContent = '¥' + Number(d.balence || 0).toFixed(2);
                 document.getElementById('avatarText').textContent = (String(d.username).charAt(0) || 'U').toUpperCase();
                 document.getElementById('userName').textContent = d.username;
                 document.getElementById('userUid').textContent = 'UID: ' + (d.uid || '-');
@@ -927,7 +1491,7 @@
         } catch (e) {}
         document.addEventListener('userinfo-update', (e) => {
             const d = e.detail;
-            if (d && d.username) document.getElementById('balenceAmount').textContent = '¥' + Number(d.balence || 0).toFixed(6);
+            if (d && d.username) document.getElementById('balenceAmount').textContent = '¥' + Number(d.balence || 0).toFixed(2);
         });
         await pgLoadModels();
         await pgLoadConvs();

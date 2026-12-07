@@ -23,6 +23,12 @@ from ..utils.qr import qr_svg
 
 recharge_bp = Blueprint('recharge', __name__)
 
+# 用量口径：真实 token 优先（real_* 为上游实测，未捕获时为 NULL），
+# 缺实测的旧记录回退到字符数估算。usage_logs.input_tokens/output_tokens
+# 本身存的是字符数，直接当 token 展示会虚高约 2 倍（英文/JSON 可达 3~4 倍）。
+_TK_IN = 'COALESCE(real_prompt_tokens, input_tokens)'
+_TK_OUT = 'COALESCE(real_completion_tokens, output_tokens)'
+
 @recharge_bp.route('/api/recharge/request', methods=['POST'])
 async def recharge_request():
     """用户提交充值请求"""
@@ -188,32 +194,46 @@ async def api_usage_summary():
 
     daily = await _usage_daily(user_name=user_name, days=days)
     models_daily = await _usage_daily_by_model(user_name=user_name, days=days)
+    # ★ 单位口径：usage_logs.input_tokens/output_tokens 存的是**字符数**（计费口径），
+    #   真实 token 在同表的 real_prompt_tokens/real_completion_tokens（未捕获到上游
+    #   usage 时为 NULL）。页面问的是「token 用量」，所以这里一律 real_* 优先、
+    #   缺实测时按字符数兜底估算；纯字符口径另以 *_chars 字段返回备查。
     models = await async_db_query(
-        """SELECT model, COUNT(*) as requests, COALESCE(SUM(cost), 0) as cost,
-                  COALESCE(SUM(total_tokens), 0) as tokens
+        f"""SELECT model, COUNT(*) as requests, COALESCE(SUM(cost), 0) as cost,
+                  COALESCE(SUM({_TK_IN} + {_TK_OUT}), 0) as tokens
            FROM usage_logs
            WHERE user_name = ? AND created_at >= DATE('now', '-' || ? || ' days')
            GROUP BY model ORDER BY cost DESC""",
         (user_name, days)
     ) or []
     totals = await async_db_query(
-        """SELECT COUNT(*) as requests, COALESCE(SUM(cost), 0) as cost,
-                  COALESCE(SUM(total_tokens), 0) as tokens,
-                  COALESCE(SUM(input_tokens), 0) as in_tokens,
-                  COALESCE(SUM(output_tokens), 0) as out_tokens
+        f"""SELECT COUNT(*) as requests, COALESCE(SUM(cost), 0) as cost,
+                  COALESCE(SUM({_TK_IN} + {_TK_OUT}), 0) as tokens,
+                  COALESCE(SUM({_TK_IN}), 0) as in_tokens,
+                  COALESCE(SUM({_TK_OUT}), 0) as out_tokens,
+                  COALESCE(SUM(input_tokens), 0) as in_chars,
+                  COALESCE(SUM(output_tokens), 0) as out_chars,
+                  COALESCE(SUM(CASE WHEN real_prompt_tokens IS NOT NULL THEN 1 ELSE 0 END), 0) as measured
            FROM usage_logs WHERE user_name = ? AND created_at >= DATE('now', '-' || ? || ' days')""",
         (user_name, days)
     )
-    t = totals[0] if totals else {'requests': 0, 'cost': 0, 'tokens': 0, 'in_tokens': 0, 'out_tokens': 0}
+    t = totals[0] if totals else {}
     payload = {
         'days': days,
-        'total': {'requests': t['requests'], 'cost': round(float(t['cost'] or 0), 6),
-                  'tokens': t['tokens'], 'input_tokens': t['in_tokens'],
-                  'output_tokens': t['out_tokens']},
+        'total': {'requests': t.get('requests', 0), 'cost': round(float(t.get('cost') or 0), 6),
+                  'tokens': int(t.get('tokens') or 0),
+                  'input_tokens': int(t.get('in_tokens') or 0),
+                  'output_tokens': int(t.get('out_tokens') or 0),
+                  # 字符口径原值（估算兜底用，也是历史报表口径）
+                  'input_chars': int(t.get('in_chars') or 0),
+                  'output_chars': int(t.get('out_chars') or 0),
+                  # 有多少条请求拿到了上游实测 usage（其余为字符估算）
+                  'measured_requests': int(t.get('measured') or 0)},
         'daily': daily,
         'models_daily': models_daily,
         'models': [{'model': m['model'], 'requests': m['requests'],
-                    'cost': round(float(m['cost'] or 0), 6), 'tokens': m['tokens']} for m in models],
+                    'cost': round(float(m['cost'] or 0), 6),
+                    'tokens': int(m['tokens'] or 0)} for m in models],
     }
     cache_store.cache_set_json(cache_key, payload, ttl=15)
     return jsonify(payload), 200

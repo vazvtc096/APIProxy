@@ -12,7 +12,12 @@
 """
 import base64
 import json
+import os
 import re
+
+# 图片字符当量：未启用真实 token 计费时，一张图折算为多少「字符」参与字符计费。
+# 近似视觉 token 成本（一张普通图片约 85~1000 tokens），默认 1000，可用环境变量覆盖。
+IMAGE_CHAR_EQUIV = int(os.environ.get("IMAGE_CHAR_EQUIV", "1000"))
 
 # data:<mime>;base64,<payload> —— OpenAI 多模态格式的图片/音频内嵌形式
 _DATA_URL_RE = re.compile(
@@ -119,12 +124,28 @@ def _sub_data_url(m: re.Match) -> str:
 
 
 def billing_text(messages) -> str:
-    """计费/日志用序列化文本：base64 大对象替换为短占位符，文本保持原样。"""
-    try:
-        s = json.dumps(messages, ensure_ascii=False)
-    except Exception:
-        s = str(messages)
-    s = _DATA_URL_RE.sub(_sub_data_url, s)
-    # 裸 base64 字段（音频/文件等）：整串替换，保留 JSON 结构可读性
-    s = _RAW_B64_RE.sub('[binary]', s)
-    return s
+    """计费/日志用文本：只取消息正文，避免 JSON 结构字符抬高计费。
+
+    - 文本部分原样保留；
+    - 图片按 IMAGE_CHAR_EQUIV 折算（默认 1000 字符/张，近似视觉 token 成本）；
+    - 音频/文件等二进制按固定占位符（不按 base64 长度计费）。
+    """
+    parts = []
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            parts.append(c)
+        elif isinstance(c, list):
+            for p in c:
+                if not isinstance(p, dict):
+                    continue
+                t = p.get("type")
+                if t == "text":
+                    parts.append(str(p.get("text") or ""))
+                elif t in ("image_url", "image"):
+                    parts.append("图" * IMAGE_CHAR_EQUIV)
+                else:
+                    parts.append("[binary]")
+    return "\n".join(parts)

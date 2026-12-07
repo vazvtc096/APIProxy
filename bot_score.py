@@ -48,7 +48,9 @@ def record_token_binding(session_id: str, ja3_hash: str, ip: str, user: str = ""
         if rec is None:
             rec = {"ja3": set(), "ips": set(), "user": user, "first": now, "last": now}
             _session_fp[session_id] = rec
-        if ja3_hash:
+        # 合成指纹（syn- 前缀）不是真实 TLS 指纹，且会随请求头抖动，
+        # 不参与「同 token 多 JA3」判定，否则会把正常用户误判为会话盗用。
+        if ja3_hash and not ja3_hash.startswith("syn-"):
             rec["ja3"].add(ja3_hash)
         if ip:
             rec["ips"].add(ip)

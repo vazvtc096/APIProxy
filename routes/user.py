@@ -1,4 +1,5 @@
 """用户路由：API Key 管理/设置/会话"""
+import asyncio
 import json
 
 from quart import Blueprint, request, session, jsonify, Response, render_template, redirect, url_for
@@ -60,7 +61,7 @@ async def update_token_policy(key_id: int):
     if 'user' not in session:
         return jsonify({'error': 'Not logged in'}), 401
     data = await request.get_json() or {}
-    ok, err = await _asyncio.to_thread(
+    ok, err = await asyncio.to_thread(
         _tokenpolicy.set_policy, key_id, session['user'], False,
         label=data.get('label'),
         expires_at=data.get('expires_at'),
@@ -81,7 +82,7 @@ async def redeem_code():
         return jsonify({'error': 'Not logged in'}), 401
     data = await request.get_json() or {}
     from .. import redeem as _redeem
-    ok, msg = await _asyncio.to_thread(_redeem.redeem, data.get('code'), session['user'])
+    ok, msg = await asyncio.to_thread(_redeem.redeem, data.get('code'), session['user'])
     return (jsonify({'ok': True, 'message': msg}) if ok
             else (jsonify({'error': msg}), 400))
 
@@ -607,8 +608,15 @@ async def my_subscriptions():
     if 'user' not in session:
         return jsonify({'error': 'unauthorized'}), 401
     subs = await _subscription.list_my_subscriptions(session['user'])
-    active = await _subscription.get_active_subscription(session['user'])
-    return jsonify({'active': active, 'subscriptions': subs}), 200
+    # 多个套餐可以并存：active 只是「代表性订阅」，展示与计费以全集/总额度池为准
+    active_subs = await _subscription.get_active_subscriptions(session['user'])
+    pool = await _subscription.get_quota_pool(session['user'])
+    return jsonify({
+        'active': active_subs[0] if active_subs else None,
+        'subscriptions': subs,
+        'active_subscriptions': active_subs,
+        'quota_pool': {k: pool[k] for k in ('count', 'granted', 'used', 'left')},
+    }), 200
 
 
 @user_bp.route('/api/my/subscriptions/<int:sub_id>', methods=['DELETE'])

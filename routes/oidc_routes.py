@@ -150,8 +150,10 @@ async def admin_list_providers():
     safe = []
     for p in providers:
         p = dict(p)
-        has_secret = bool(p.get('client_secret'))
+        # list_providers() 用 CASE 算出存在性标记，不返回明文 / 哈希
+        has_secret = bool(p.get('has_client_secret') or p.get('client_secret'))
         p.pop('client_secret', None)
+        p.pop('client_secret_hash', None)
         p['has_client_secret'] = has_secret
         safe.append(p)
     return jsonify({'providers': safe}), 200

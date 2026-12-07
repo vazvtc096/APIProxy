@@ -17,6 +17,7 @@ from ..apikey import APIKey, _hash_apikey
 from .. import user_groups, tokenpolicy
 from .. import parampolicy
 from ..cloudflare import get_client_ip
+from ..utils.errors import error_status, error_meta
 
 openai_extra_bp = Blueprint('openai_extra', __name__)
 
@@ -86,7 +87,8 @@ async def _submit(payload: dict, kind: str, api_key_obj, mult: float, key_hash: 
     try:
         return await future, None
     except ValueError as e:
-        return None, (jsonify({'error': str(e)}), 400)
+        # 余额不足/预算超限 -> 402；参数类错误仍 400
+        return None, (jsonify({'error': str(e), **error_meta(e)}), error_status(e))
     except Exception as e:
         logging.error(f"{kind} API error for user {api_key_obj.owner}: {e}")
         return None, (jsonify({'error': 'Service temporarily unavailable, please try again later'}), 500)
@@ -273,7 +275,8 @@ async def _submit_upload(kind: str, form, files, file_fields: dict):
     try:
         return await future, None
     except ValueError as e:
-        return None, (jsonify({'error': str(e)}), 400)
+        # 余额不足/预算超限 -> 402；参数类错误仍 400
+        return None, (jsonify({'error': str(e), **error_meta(e)}), error_status(e))
     except Exception as e:
         logging.error(f"{kind} API error for user {api_key_obj.owner}: {e}")
         return None, (jsonify({'error': 'Service temporarily unavailable, please try again later'}), 500)

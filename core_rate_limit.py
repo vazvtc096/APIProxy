@@ -22,6 +22,10 @@ RATE_LIMITS = {
     'post': {'window': 60, 'max': 10},
     'friend': {'window': 60, 'max': 20},
     'transfer': {'window': 60, 'max': 10},
+    # OAuth 机到机端点（token/revoke/introspect/device_authorization/register）：
+    # 原本完全无限流，任何匿名请求都能触发 client 查询 + JWT 验签，是个免费的
+    # DB/CPU 放大器；被打满后连接池耗尽会连带其它接口 500。按 IP 兜底即可。
+    'oauth': {'window': 60, 'max': 30},
     # 集群管理令牌：启动日志随机生成，登录入口按 IP 限流防爆破
     'cluster': {'window': 60, 'max': 5},
     # Debug Console 登录：最高权限入口（管理员账号 + 控制台密钥），严格限流

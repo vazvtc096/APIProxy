@@ -325,6 +325,9 @@ def smart_init():
                 scopes TEXT,
                 is_confidential INTEGER DEFAULT 1,
                 token_endpoint_auth_method TEXT DEFAULT 'client_secret_basic',
+                logo_base64 TEXT DEFAULT '',
+                description TEXT DEFAULT '',
+                client_url TEXT DEFAULT '',
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
@@ -389,6 +392,26 @@ def smart_init():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+
+    # 7.5.5 oauth_grants 表（用户对某个应用的授权记录，7 天有效期内无需重复确认）
+    cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='oauth_grants'")
+    if not cur.fetchone():
+        print("创建 oauth_grants 表...")
+        cur.execute("""
+            CREATE TABLE oauth_grants (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_id TEXT NOT NULL,
+                user_uid TEXT NOT NULL,
+                user_name TEXT,
+                scope TEXT,
+                granted_at BIGINT,
+                expires_at BIGINT,
+                revoked INTEGER DEFAULT 0
+            )
+        """)
+        cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_oauth_grants_client_user "
+                    "ON oauth_grants(client_id, user_uid)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_oauth_grants_user ON oauth_grants(user_uid)")
 
     # 8. post_favorites 表（帖子收藏）
     cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='post_favorites'")
@@ -1265,7 +1288,11 @@ def smart_init():
                 priority INTEGER DEFAULT 100,
                 weight INTEGER DEFAULT 1,
                 enabled INTEGER DEFAULT 1,
-                disabled_models TEXT DEFAULT ''
+                disabled_models TEXT DEFAULT '',
+                model_configs TEXT DEFAULT '',
+                raw_mode INTEGER DEFAULT 0,
+                tool_calls INTEGER DEFAULT 1,
+                tool_prompt_placement TEXT DEFAULT 'system'
             )
         """)
     # 幂等补列：存量库补 api_keys（密钥池，0005 迁移同款）
@@ -1276,6 +1303,25 @@ def smart_init():
     # 幂等补列：存量库补 weight（渠道权重，0008 迁移同款）
     try:
         cur.execute("ALTER TABLE upstreams ADD COLUMN weight INTEGER DEFAULT 1")
+    except Exception:
+        pass
+    # 幂等补列：存量库补 model_configs（按模型模态/思考能力，JSON 字符串）
+    try:
+        cur.execute("ALTER TABLE upstreams ADD COLUMN model_configs TEXT DEFAULT ''")
+    except Exception:
+        pass
+    # 幂等补列：存量库补 raw_mode（原始模式：上游内联 <think> 思考块，出口改写为标准形状）
+    try:
+        cur.execute("ALTER TABLE upstreams ADD COLUMN raw_mode INTEGER DEFAULT 0")
+    except Exception:
+        pass
+    # 幂等补列：工具调用能力 / 结构化工具提示词注入位置（双向翻译层）
+    try:
+        cur.execute("ALTER TABLE upstreams ADD COLUMN tool_calls INTEGER DEFAULT 1")
+    except Exception:
+        pass
+    try:
+        cur.execute("ALTER TABLE upstreams ADD COLUMN tool_prompt_placement TEXT DEFAULT 'system'")
     except Exception:
         pass
     # 首次迁移：若 upstreams 表为空，将 config.yaml 的 upstreams 导入 DB（之后以 DB 为准）

@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>计费规则 - 管理员后台</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    <link rel="stylesheet" href="/static/fonts/fonts.css">
+    <link rel="stylesheet" href="/static/vendor/bootstrap-icons/bootstrap-icons.css">
     <style nonce="{{ csp_nonce }}">
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #fafafa; color: #1a1a1a; min-height: 100vh; }
@@ -106,10 +106,12 @@
                     <div class="form-row">
                         <label id="schFormTitle"><b>新增时段</b></label>
                     </div>
-                    <div class="form-row">
+                    <div class="form-row apx-picker-row">
                         <input type="text" id="sch-model" placeholder="模型名（如 deepseek-flash）" style="width:220px;">
-                        <input type="text" id="sch-start" class="mono" placeholder="开始 HH:MM:SS" style="width:130px;">
-                        <input type="text" id="sch-end" class="mono" placeholder="结束 HH:MM:SS" style="width:130px;">
+                        <span class="apx-picker-label" id="schStartLabel">开始</span>
+                        <input type="time" id="sch-start" step="1" data-apx-skip title="开始时间" style="width:152px;">
+                        <span class="apx-picker-label" id="schEndLabel">结束</span>
+                        <input type="time" id="sch-end" step="1" data-apx-skip title="结束时间" style="width:152px;">
                         <input type="number" id="sch-input" class="num" step="0.01" placeholder="输入价">
                         <input type="number" id="sch-output" class="num" step="0.01" placeholder="输出价">
                     </div>
@@ -132,8 +134,19 @@
 
             <div class="card">
                 <h3>节假日（全天谷价）</h3>
-                <div class="hint">每行一条。YYYY-MM-DD = 一次性（如 2026-10-01）；MM-DD = 每年循环（如 01-01）。命中的日期所有时段规则不生效，全天按基础单价（谷价）计。峰时规则按惯例需排除法定节假日。</div>
-                <textarea id="holText" placeholder="2026-10-01&#10;2026-10-02&#10;01-01"></textarea>
+                <div class="hint">选择日期添加。YYYY-MM-DD = 一次性（如 2026-10-01）；勾选「每年循环」= MM-DD 每年生效（如 01-01）。命中的日期所有时段规则不生效，全天按基础单价（谷价）计。</div>
+                <div class="apx-picker-row">
+                    <input type="date" id="holDate" data-apx-skip aria-label="节假日日期">
+                    <label class="apx-picker-check"><input type="checkbox" id="holYearly"> <span id="holYearlyLabel">每年循环</span></label>
+                    <button class="btn btn-primary btn-sm" id="holAddBtn" type="button">添加日期</button>
+                    <button class="btn btn-secondary btn-sm" id="holTodayBtn" type="button">今天</button>
+                    <button class="btn btn-secondary btn-sm" id="holClearBtn" type="button">清空</button>
+                </div>
+                <div class="apx-hol-chips" id="holChips"></div>
+                <details class="apx-picker-details">
+                    <summary id="holAdvancedLabel">文本批量编辑（每行一条）</summary>
+                    <textarea id="holText" placeholder="2026-10-01&#10;2026-10-02&#10;01-01"></textarea>
+                </details>
                 <div class="form-row" style="margin-top:12px;">
                     <button class="btn btn-primary btn-sm" data-action="saveHolidays">保存节假日</button>
                     <span style="font-size:12px;color:#9ca3af;" id="holCount"></span>
@@ -162,6 +175,14 @@
             const n = Number(v);
             return isNaN(n) ? String(v) : String(n);
         }
+        // 原生 time 控件的值可能是 HH:MM（step=1 时为 HH:MM:SS）；后端统一按 HH:MM:SS 存。
+        function normTime(v) {
+            const s = String(v || '').trim();
+            if (!s) return '';
+            if (/^\d{1,2}:\d{2}$/.test(s)) return s.padStart(5, '0') + ':00';
+            return s.slice(0, 8);
+        }
+        function apxUiT(k, fb) { return window.apxT ? window.apxT(k, fb) : fb; }
 
         // ---------- 基础单价 ----------
         async function loadPrices() {
@@ -252,8 +273,8 @@
             if (!r) return;
             editingId = id;
             document.getElementById('sch-model').value = r.model || '';
-            document.getElementById('sch-start').value = r.start || '';
-            document.getElementById('sch-end').value = r.end || '';
+            document.getElementById('sch-start').value = normTime(r.start || '');
+            document.getElementById('sch-end').value = normTime(r.end || '');
             document.getElementById('sch-input').value = r.input;
             document.getElementById('sch-output').value = r.output;
             document.querySelectorAll('#schDays input[type=checkbox]').forEach(cb => {
@@ -276,8 +297,8 @@
         }
         async function saveScheduleForm() {
             const model = document.getElementById('sch-model').value.trim();
-            const start = document.getElementById('sch-start').value.trim();
-            const end = document.getElementById('sch-end').value.trim();
+            const start = normTime(document.getElementById('sch-start').value.trim());
+            const end = normTime(document.getElementById('sch-end').value.trim());
             if (!model || !start || !end) { toast('模型名 / 开始 / 结束 不能为空', 'error'); return; }
             const days = Array.from(document.querySelectorAll('#schDays input[type=checkbox]:checked')).map(cb => Number(cb.value));
             const body = {
@@ -319,7 +340,99 @@
             else toast(data.error || '删除失败', 'error');
         }
 
-        // ---------- 节假日 ----------
+        // ---------- 节假日（日期选择器 + 芯片；textarea 仍为唯一数据载体） ----------
+        function holLines() {
+            return document.getElementById('holText').value.split('\n')
+                .map(s => s.trim()).filter(Boolean);
+        }
+        function renderHolidayChips() {
+            const box = document.getElementById('holChips');
+            if (!box) return;
+            const lines = holLines();
+            box.innerHTML = '';
+            if (!lines.length) {
+                const em = document.createElement('span');
+                em.className = 'apx-hol-empty';
+                em.textContent = apxUiT('js.ui.hol_empty', '暂无节假日，添加后将全天按基础价计费');
+                box.appendChild(em);
+                return;
+            }
+            lines.forEach((line, idx) => {
+                const yearly = /^\d{2}-\d{2}$/.test(line);
+                const chip = document.createElement('span');
+                chip.className = 'apx-hol-chip' + (yearly ? ' yearly' : '');
+                const tag = document.createElement('span');
+                tag.style.fontSize = '11px';
+                tag.textContent = yearly ? apxUiT('js.ui.hol_every', '每年') : apxUiT('js.ui.hol_once', '一次性');
+                const b = document.createElement('b');
+                b.textContent = line;
+                const x = document.createElement('button');
+                x.type = 'button';
+                x.className = 'x';
+                x.textContent = '×';
+                x.title = apxUiT('js.ui.hol_remove', '移除');
+                x.addEventListener('click', () => {
+                    const cur = holLines();
+                    cur.splice(idx, 1);
+                    document.getElementById('holText').value = cur.join('\n');
+                    renderHolidayChips();
+                    document.getElementById('holCount').textContent = '当前 ' + cur.length + ' 条';
+                });
+                chip.appendChild(tag); chip.appendChild(b); chip.appendChild(x);
+                box.appendChild(chip);
+            });
+        }
+        function addHoliday(dateStr, yearly) {
+            const value = yearly ? dateStr.slice(5) : dateStr;   // YYYY-MM-DD -> MM-DD
+            if (!value) return;
+            const cur = holLines();
+            if (cur.indexOf(value) >= 0) { toast(apxUiT('js.ui.hol_dup', '该日期已存在'), 'error'); return; }
+            cur.push(value);
+            document.getElementById('holText').value = cur.join('\n');
+            renderHolidayChips();
+            document.getElementById('holCount').textContent = '当前 ' + cur.length + ' 条';
+            toast(apxUiT('js.ui.hol_added', '已添加') + ' ' + value, 'ok');
+        }
+        function initHolidayPicker() {
+            const dateEl = document.getElementById('holDate');
+            const yearEl = document.getElementById('holYearly');
+            const addBtn = document.getElementById('holAddBtn');
+            const todayBtn = document.getElementById('holTodayBtn');
+            const clearBtn = document.getElementById('holClearBtn');
+            const textEl = document.getElementById('holText');
+            // 管理页新增文案走 js.ui.*，避免整页词典漏翻
+            const set = (id, key, fb) => { const el = document.getElementById(id); if (el) el.textContent = apxUiT(key, fb); };
+            set('holAddBtn', 'js.ui.hol_add', '添加日期');
+            set('holTodayBtn', 'js.ui.hol_today', '今天');
+            set('holClearBtn', 'js.ui.hol_clear', '清空');
+            set('holYearlyLabel', 'js.ui.hol_yearly', '每年循环');
+            set('holAdvancedLabel', 'js.ui.hol_advanced', '文本批量编辑（每行一条）');
+            set('schStartLabel', 'js.ui.sch_start', '开始');
+            set('schEndLabel', 'js.ui.sch_end', '结束');
+            const localISO = (d) => {
+                const p = n => String(n).padStart(2, '0');
+                return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+            };
+            if (dateEl && !dateEl.value) dateEl.value = localISO(new Date());
+            if (addBtn) addBtn.addEventListener('click', () => {
+                if (!dateEl || !dateEl.value) { if (dateEl) dateEl.focus(); return; }
+                addHoliday(dateEl.value, !!(yearEl && yearEl.checked));
+            });
+            if (todayBtn) todayBtn.addEventListener('click', () => {
+                if (dateEl) dateEl.value = localISO(new Date());
+                if (yearEl) yearEl.checked = false;
+            });
+            if (clearBtn) clearBtn.addEventListener('click', () => {
+                if (textEl) textEl.value = '';
+                renderHolidayChips();
+                document.getElementById('holCount').textContent = '当前 0 条';
+            });
+            if (dateEl) dateEl.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && addBtn) { e.preventDefault(); addBtn.click(); }
+            });
+            if (textEl) textEl.addEventListener('input', renderHolidayChips);
+            renderHolidayChips();
+        }
         async function loadHolidays() {
             let data;
             try {
@@ -330,10 +443,10 @@
             const days = data.holidays || [];
             document.getElementById('holText').value = days.join('\n');
             document.getElementById('holCount').textContent = '当前 ' + days.length + ' 条';
+            renderHolidayChips();
         }
         async function saveHolidays() {
-            const lines = document.getElementById('holText').value.split('\n')
-                .map(s => s.trim()).filter(Boolean);
+            const lines = holLines();
             const res = await fetch('/api/admin/pricing-holidays', {
                 method: 'PUT', headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({holidays: lines})
@@ -346,6 +459,7 @@
         loadPrices();
         loadSchedules();
         loadHolidays();
+        initHolidayPicker();
     </script>
 </body>
 </html>
