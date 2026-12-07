@@ -35,6 +35,7 @@ def smart_init():
                 user_password TEXT,
                 apikeys TEXT DEFAULT '',
                 balence REAL DEFAULT 0.0,
+                balance_micro BIGINT,
                 uid TEXT UNIQUE,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 is_admin INTEGER DEFAULT 0,
@@ -61,6 +62,8 @@ def smart_init():
             'user_password': 'TEXT',
             'apikeys': "TEXT DEFAULT ''",
             'balence': 'REAL DEFAULT 0.0',
+            # 金额定点数真相源（1 元 = 1_000_000）；balence 仅为旧浮点镜像
+            'balance_micro': 'BIGINT',
             'uid': 'TEXT UNIQUE',
             'created_at': "TEXT DEFAULT CURRENT_TIMESTAMP",
             'is_admin': 'INTEGER DEFAULT 0',

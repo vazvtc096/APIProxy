@@ -606,9 +606,13 @@ async def _act_add_balence(ctx, user, amount, remark='hook', **kw) -> str:
         raise HookError('add_balence 金额非法')
     if abs(delta) > 100000:
         raise HookError('add_balence 金额超出安全上限（100000）')
-    await db("UPDATE users SET balence = COALESCE(balence, 0) + ? WHERE uid = ?", (delta, target['uid']))
-    rows = await db("SELECT balence FROM users WHERE uid = ?", (target['uid'],))
-    after = rows[0]['balence'] if rows else 0
+    from . import money as _money
+    _delta_micro = _money.to_micro(delta, allow_negative=True)
+    await db(_money.adjust_sql('uid = ?'),
+             (_delta_micro, _delta_micro, target['uid']))
+    rows = await db("SELECT balance_micro, balence FROM users WHERE uid = ?", (target['uid'],))
+    after_micro = _money.balance_micro_of(rows[0]) if rows else 0
+    after = _money.to_yuan(after_micro)
     await db(
         """INSERT INTO balence_transactions
            (transaction_id, user_uid, user_name, type, amount, balence_after, related_id, remark)
@@ -638,7 +642,9 @@ async def _act_set_balence(ctx, user, amount, **kw) -> str:
         raise HookError('set_balence 金额非法')
     if val < -100000 or val > 1000000:
         raise HookError('set_balence 金额超出安全范围')
-    await db("UPDATE users SET balence = ? WHERE uid = ?", (val, target['uid']))
+    from . import money as _money
+    _micro = _money.to_micro(val, allow_negative=True)
+    await db(_money.set_sql('uid = ?'), (_micro, _micro, target['uid']))
     await db(
         """INSERT INTO balence_transactions
            (transaction_id, user_uid, user_name, type, amount, balence_after, related_id, remark)

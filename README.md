@@ -169,6 +169,12 @@ curl http://localhost:5000/metrics
 - 每个用户拥有独立队列与 Worker，串行处理该用户的请求，避免并发超支。
 - 计费采用「查表法」按字符估算 token，再乘以每百万 token 单价（支持时段价与上游专属价）。
 - 扣费为原子操作（`BEGIN IMMEDIATE` 锁定行），先预扣输入费用，输出产生后再强制扣输出费用，失败自动回退。
+- **金额一律定点数**：内部用整数 micro 元（`1 元 = 1_000_000`，即 6 位小数），
+  加减乘除与比较全在 int 上做，只在展示边界转成元。真相源列是
+  `users.balance_micro` / `user_subscriptions.quota_*_micro`，旧的 `balence` /
+  `quota_granted` / `quota_used` 降级为**只读镜像**（同事务同步写入，兼容未迁移
+  读路径与模板）。所有写入必须走 `money.py`，裸写 `UPDATE users SET balence` 会被
+  `tests/test_money.py` 的静态守卫拦住——镜像与真相源分叉就是「钱凭空消失」的根因。
 
 ### 安全
 
@@ -193,6 +199,18 @@ curl http://localhost:5000/metrics
 ### 集群
 
 支持单机、多 Worker + LB 两种模式。启用 PostgreSQL 后，调度器用 `FOR UPDATE SKIP LOCKED` 做跨进程互斥，多 Worker 抢同一任务不会重复执行。
+
+**多 Worker 的前置条件**：注册 IP 配额、支付密码失败锁定这类保护需要跨进程一致，
+走 `distributed_state`（Redis 优先）。若设了 `WEB_CONCURRENCY > 1` 但 Redis 不可用，
+启动时会**强制压回 1 个 worker** 并记录 ERROR——宁可能力降级，也不让「5 次锁定」
+变成「5×worker 次」而静默失效。
+
+**时区**：PostgreSQL 连接强制 `timezone=UTC`（`db.py` 连接池参数），与 SQLite 的
+`CURRENT_TIMESTAMP`（恒为 UTC）保持一致，避免同一列混入两种时区偏移。
+
+**HSTS**：显式 `HSTS_ENABLED` > 源站 `SSL_ENABLED` > 「可信代理（Cloudflare/回环）
+声明的 `X-Forwarded-Proto: https`」三者任一成立即下发。仅凭 `SSL_ENABLED` 会在
+「Cloudflare 隧道 + 回源 HTTP」的部署里永远不发 STS 头。
 
 ---
 
@@ -229,12 +247,18 @@ curl http://localhost:5000/metrics
 cd .. && PYTHONPATH=. python -m pytest APIProxy/tests/
 ```
 
-共 **914 测试用例**（`pytest --collect-only -q | tail -1` 可查当前数量），覆盖：
+共 **900+ 测试用例**（`pytest --collect-only -q | tail -1` 可查当前数量），覆盖：
 
 - 计费、封禁、调度频率、内容净化、CIDR/OAuth 纯函数
 - WAF 攻击特征正则、OAuth PKCE/JWT、WebAuthn 真实 P-256 验签
 - 支付密码 / step-up 三因子、Turnstile、注册护栏、登录回跳防开放重定向
 - 端到端集成：WAF 中间件拦截、OAuth 端点鉴权、资金端点二次验证契约
+- 金额定点数（解析/精度/镜像一致性）、只读 SQL 守卫、跨 worker 共享状态
+
+CI（`.github/workflows/ci.yml`）分四个 job：Python 语法+测试（SQLite）、
+PostgreSQL 方言回归（advisory）、依赖漏洞审计、Java 侧翼编译。
+用例里**不允许**出现本地绝对路径（历史上一批用例硬编码 `E:/Code`，
+导致 CI 在 Linux runner 上 100% 失败却长期无人察觉）。
 
 ---
 

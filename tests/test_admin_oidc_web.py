@@ -2,10 +2,15 @@
 
 接口早就存在，缺的是浏览器入口；这里同时守住「client_secret 绝不回显」。
 """
+import os
 import uuid
 
 import pytest
 from conftest import CSRF_TOKEN
+
+# 仓库根（= APIProxy 包目录）。**不要**写死本地绝对路径：CI 在 Linux runner 上
+# 没有 E:/Code，硬编码会让整个测试文件在 CI 永远失败。
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _payload():
@@ -44,7 +49,7 @@ async def test_oidc_page_requires_admin(client):
 @pytest.mark.asyncio
 async def test_sidebar_links_to_oidc_page(client):
     """侧边栏把入口挂在了管理区。"""
-    src = open('E:/Code/APIProxy/templates/_sidebar.html', encoding='utf-8').read()
+    src = open(os.path.join(_ROOT, 'templates', '_sidebar.html'), encoding='utf-8').read()
     assert 'href="/admin/oidc"' in src
     assert "active_page == 'oidc'" in src
 

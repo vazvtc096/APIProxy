@@ -22,8 +22,10 @@ DEBUG_CONSOLE_KEY_LENGTH = 16  # 128位 = 16字节
 # configs.py 只依赖标准库，此处导入不会引入循环依赖。
 try:
     from .configs import DB_PATH
+    from . import money as _money
 except Exception:  # 允许脱离包上下文单文件运行
     DB_PATH = os.path.join(os.path.dirname(__file__), 'users.db')
+    import money as _money
 CERT_DIR = os.path.join(os.path.dirname(__file__), 'certs')
 
 
@@ -628,15 +630,15 @@ TLS 版本:     TLS 1.3
             with conn:
                 cur = conn.cursor()
                 
-                new_balence = user['balence'] + amount
-                if new_balence < 0:
-                    new_balence = 0
-                
-                cur.execute(
-                    "UPDATE users SET balence = ? WHERE user_name = ?",
-                    (new_balence, username)
-                )
+                # 定点数口径：用 micro 整数做加减，最后按元回显
+                _micro = (_money.to_micro(user['balence'] or 0, allow_negative=True)
+                          + _money.to_micro(amount, allow_negative=True))
+                if _micro < 0:
+                    _micro = 0
+
+                cur.execute(_money.set_sql('user_name = ?'), (_micro, _micro, username))
                 conn.commit()
+                new_balence = _money.to_yuan(_micro)
         finally:
             conn.close()
         

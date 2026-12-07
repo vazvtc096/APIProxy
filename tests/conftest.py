@@ -82,6 +82,11 @@ def _relax_rate_limits() -> None:
 def _bootstrap():
     """会话级：初始化测试库 schema + 种子数据 + 放宽限流。"""
     init_database()
+    # 金额定点数列（迁移 0016）+ 旧浮点镜像回填：测试库也要走与生产一致的
+    # micro 口径，否则单测覆盖的是已废弃的浮点路径。
+    from APIProxy import money as _money
+    _money.ensure_columns()
+    _money.repair_consistency()
     _seed_admin_user()
     _relax_rate_limits()
     yield
@@ -144,3 +149,16 @@ async def fresh_admin_client(app):
         return c, ta
 
     yield _make
+
+
+@pytest.fixture(autouse=True)
+def _reset_money_mode():
+    """每个用例重置金额口径开关。
+
+    `money.MICRO_OK` 是进程级开关：某个用例临时库缺 balance_micro 时会退回旧浮点
+    列并置 False，若不重置会污染后续所有用例（表现为莫名其妙地不做定点数运算）。
+    """
+    from APIProxy import money as _money
+    _money.MICRO_OK = True
+    yield
+    _money.MICRO_OK = True

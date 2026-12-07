@@ -1,9 +1,13 @@
 """定时任务调度器单元测试（纯逻辑，不涉及真实 DB）。"""
 import datetime
+import os
 
 import pytest
 
 from APIProxy import scheduler as sched
+
+# 仓库根（= APIProxy 包目录）。不要写死本地绝对路径（CI 无 E:/Code）。
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # 基线取一个明确的星期五，便于验证「日/周」语义
 BASE = datetime.datetime(2026, 10, 16, 10, 30)
@@ -115,7 +119,7 @@ def test_parse_cron_normalizes_weekday_7_to_sunday():
 
 def test_cron_is_in_valid_frequencies_whitelist():
     """cron 必须在 create_task 的频率白名单里，否则前端选了也被 400 拒掉。"""
-    src = open("E:/Code/APIProxy/scheduler.py", encoding="utf-8").read()
+    src = open(os.path.join(_ROOT, "scheduler.py"), encoding="utf-8").read()
     whitelist = src.split("valid_frequencies")[1].split("]")[0]
     assert "'cron'" in whitelist
 

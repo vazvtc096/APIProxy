@@ -18,6 +18,10 @@ import subprocess
 import sys
 import tempfile
 
+# 仓库根与其父目录：子进程靠它 import APIProxy。不要写死本地绝对路径（CI 无 E:/Code）。
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_PKG_PARENT = os.path.dirname(_ROOT)
+
 import pytest
 
 # 必须在导入应用模块之前设置好环境（configs 在 import 时读取）。
@@ -64,7 +68,7 @@ def test_instance_lock_cross_process_blocked():
             pass
     holder = subprocess.Popen(
         [sys.executable, "-c",
-         "import sys;sys.path.insert(0,r'E:/Code');"
+         f"import sys;sys.path.insert(0,{_PKG_PARENT!r});"
          "from APIProxy.instance_lock import acquire;"
          f"acquire(r'{p}');"
          f"open(r'{ready}','w').close();"

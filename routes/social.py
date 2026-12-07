@@ -8,6 +8,7 @@ from ..app import app
 from ..core import *
 from .. import social, oauth, upstreams, pricing
 from .. import pay_password as _pay_password
+from .. import money as _money
 from .. import hooks as _hooks
 from .. import announcements as _ann
 from .. import notifications as _ntf
@@ -1333,6 +1334,11 @@ async def send_transfer():
         return jsonify({'error': 'Recipient UID required'}), 400
     if not amount or amount <= 0:
         return jsonify({'error': 'Amount must be positive'}), 400
+    # 定点数口径：后续所有余额运算都用整数 micro，比较点不再受浮点末位误差影响
+    try:
+        amount_micro = _money.to_micro(amount, allow_negative=False)
+    except _money.MoneyError:
+        return jsonify({'error': 'Amount must be a positive number'}), 400
 
     # 二次验证：独立支付密码 / 动态验证码 / 通行密钥（绝不复用登录密码）
     _su_ok, _su_reason = await _pay_password.web_step_up(session['user'], data)
@@ -1347,7 +1353,7 @@ async def send_transfer():
     # 二次验证已在金额校验前完成（独立支付密码 / TOTP / Passkey）
     
     # 检查余额
-    if user['balence'] < amount:
+    if _money.to_micro(user['balence'] or 0, allow_negative=True) < amount_micro:
         return jsonify({'error': 'Insufficient balence'}), 400
     
     # 检查是否是好友
@@ -1375,30 +1381,24 @@ async def send_transfer():
             db.begin_write(conn)
             cur = conn.cursor()
             
-            # 重新检查余额（防止并发）
-            cur.execute("SELECT balence FROM users WHERE uid = ?", (user['uid'],))
-            current_balence = cur.fetchone()['balence']
-            if current_balence < amount:
+            # 重新检查余额（防止并发）—— micro 比较，不受浮点末位误差影响
+            current_micro = _money.read_balance_micro(cur, uid=user['uid'])
+            if current_micro < amount_micro:
                 conn.rollback()
                 return False, 'Insufficient balence', None, None
-            
-            # 扣除发送方余额
-            new_sender_balence = round(current_balence - amount, 6)
-            cur.execute(
-                "UPDATE users SET balence = ? WHERE uid = ?",
-                (new_sender_balence, user['uid'])
-            )
-            
+
+            # 扣除发送方余额（SQL 内带余额下限判定：并发下抢不到就整体回滚）
+            if not _money.adjust_balance_if_enough(cur, amount_micro, uid=user['uid']):
+                conn.rollback()
+                return False, 'Insufficient balence', None, None
+            new_sender_balence = _money.to_yuan(current_micro - amount_micro)
+
             # 增加接收方余额
             # 注意：不能拿事务外读到的 target_user['balence'] 做加法 —— 两笔并发转账
             # 会给同一收款人互相覆盖（丢失更新）。这里用 SQL 层原子自增。
-            cur.execute(
-                "UPDATE users SET balence = COALESCE(balence, 0) + ? WHERE uid = ?",
-                (amount, to_uid)
-            )
-            cur.execute("SELECT balence FROM users WHERE uid = ?", (to_uid,))
-            _recv_row = cur.fetchone()
-            new_receiver_balence = round(float(_recv_row['balence'] or 0), 6)
+            _money.adjust_balance(cur, amount_micro, uid=to_uid)
+            new_receiver_balence = _money.to_yuan(
+                _money.read_balance_micro(cur, uid=to_uid))
             
             # 创建转账消息
             msg_id = _generate_message_id()
@@ -1492,6 +1492,11 @@ async def send_redpacket():
         return jsonify({'error': 'Recipient UID required'}), 400
     if not amount or amount <= 0:
         return jsonify({'error': 'Amount must be positive'}), 400
+    # 定点数口径：后续所有余额运算都用整数 micro，比较点不再受浮点末位误差影响
+    try:
+        amount_micro = _money.to_micro(amount, allow_negative=False)
+    except _money.MoneyError:
+        return jsonify({'error': 'Amount must be a positive number'}), 400
 
     # 二次验证：独立支付密码 / 动态验证码 / 通行密钥（绝不复用登录密码）
     _su_ok, _su_reason = await _pay_password.web_step_up(session['user'], data)
@@ -1506,7 +1511,7 @@ async def send_redpacket():
     # 二次验证已在金额校验前完成（独立支付密码 / TOTP / Passkey）
     
     # 检查余额
-    if user['balence'] < amount:
+    if _money.to_micro(user['balence'] or 0, allow_negative=True) < amount_micro:
         return jsonify({'error': 'Insufficient balence'}), 400
     
     # 检查是否是好友
@@ -1534,19 +1539,17 @@ async def send_redpacket():
             db.begin_write(conn)
             cur = conn.cursor()
             
-            # 重新检查余额
-            cur.execute("SELECT balence FROM users WHERE uid = ?", (user['uid'],))
-            current_balence = cur.fetchone()['balence']
-            if current_balence < amount:
+            # 重新检查余额（micro 口径）
+            current_micro = _money.read_balance_micro(cur, uid=user['uid'])
+            if current_micro < amount_micro:
                 conn.rollback()
                 return False, 'Insufficient balence', None, None
-            
-            # 扣除发送方余额
-            new_sender_balence = round(current_balence - amount, 6)
-            cur.execute(
-                "UPDATE users SET balence = ? WHERE uid = ?",
-                (new_sender_balence, user['uid'])
-            )
+
+            # 扣除发送方余额（带下限判定）
+            if not _money.adjust_balance_if_enough(cur, amount_micro, uid=user['uid']):
+                conn.rollback()
+                return False, 'Insufficient balence', None, None
+            new_sender_balence = _money.to_yuan(current_micro - amount_micro)
             
             # 创建红包消息（未领取状态）
             msg_id = _generate_message_id()
@@ -1648,14 +1651,11 @@ async def claim_redpacket(message_id):
                 (message_id,)
             )
             
-            # 增加接收方余额
-            cur.execute("SELECT balence FROM users WHERE uid = ?", (user['uid'],))
-            current_balence = cur.fetchone()['balence']
-            new_balence = round(current_balence + amount, 6)
-            cur.execute(
-                "UPDATE users SET balence = ? WHERE uid = ?",
-                (new_balence, user['uid'])
-            )
+            # 增加接收方余额（原子自增，避免并发丢失更新）
+            _money.adjust_balance(cur, _money.to_micro(amount, allow_negative=False),
+                                  uid=user['uid'])
+            new_balence = _money.to_yuan(
+                _money.read_balance_micro(cur, uid=user['uid']))
             
             # 记录接收方交易
             tx_id = _generate_transaction_id()
@@ -1818,16 +1818,11 @@ def expire_red_packets(max_age_hours: float = 24.0) -> int:
             if cur.rowcount != 1:
                 continue        # 并发下已被领取 / 已处理，跳过
             if from_uid:
-                cur.execute(
-                    "UPDATE users SET balence = COALESCE(balence, 0) + ? WHERE uid = ?",
-                    (amount, from_uid))
-                cur.execute("SELECT balence FROM users WHERE uid = ?", (from_uid,))
-                balance_row = cur.fetchone()
-                new_bal = 0.0
-                if balance_row is not None:
-                    bal = (dict(balance_row) if not isinstance(balance_row, dict)
-                           else balance_row).get('balence')
-                    new_bal = round(float(bal or 0), 6)
+                # 退款：整额退回发送方余额（micro 口径原子自增）
+                _money.adjust_balance(
+                    cur, _money.to_micro(amount, allow_negative=False), uid=from_uid)
+                new_bal = _money.to_yuan(
+                    _money.read_balance_micro(cur, uid=from_uid))
                 cur.execute(
                     "INSERT INTO balence_transactions "
                     "(transaction_id, user_uid, user_name, type, amount, balence_after, "

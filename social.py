@@ -11,6 +11,7 @@ from quart import request, session, jsonify
 
 # 从主模块导入辅助函数
 from .configs import DB_PATH
+from . import money
 
 # ---------- 数据库辅助函数 ----------
 def _get_conn():
@@ -882,17 +883,12 @@ async def transfer():
             db.begin_write(conn)
             cur = conn.cursor()
             
-            # 扣除发送者余额
-            cur.execute(
-                "UPDATE users SET balence = balence - ? WHERE uid = ?",
-                (amount, user['uid'])
-            )
+            # 扣除发送者余额（micro 口径，避免浮点累加漂移）
+            _m = money.to_micro(amount, allow_negative=False)
+            cur.execute(money.adjust_sql('uid = ?'), (-_m, -_m, user['uid']))
             
             # 增加接收者余额
-            cur.execute(
-                "UPDATE users SET balence = balence + ? WHERE uid = ?",
-                (amount, to_uid)
-            )
+            cur.execute(money.adjust_sql('uid = ?'), (_m, _m, to_uid))
             
             # 记录交易
             cur.execute(
@@ -985,17 +981,12 @@ async def send_redpacket():
             db.begin_write(conn)
             cur = conn.cursor()
             
-            # 扣除发送者余额
-            cur.execute(
-                "UPDATE users SET balence = balence - ? WHERE uid = ?",
-                (amount, user['uid'])
-            )
+            # 扣除发送者余额（micro 口径，避免浮点累加漂移）
+            _m = money.to_micro(amount, allow_negative=False)
+            cur.execute(money.adjust_sql('uid = ?'), (-_m, -_m, user['uid']))
             
             # 增加接收者余额
-            cur.execute(
-                "UPDATE users SET balence = balence + ? WHERE uid = ?",
-                (amount, to_uid)
-            )
+            cur.execute(money.adjust_sql('uid = ?'), (_m, _m, to_uid))
             
             # 记录交易
             cur.execute(

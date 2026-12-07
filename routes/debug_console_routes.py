@@ -4,6 +4,7 @@ from ..app import app, BASE_DIR
 from ..core import *
 from .. import social, oauth, upstreams, pricing
 from .. import hooks as _hooks
+from .. import money as _money
 from .. import announcements as _ann
 from ..apikey import APIKey, hash_password, verify_password, generate_uid, _get_user_by_name, _verify_user_password
 from ..configs import BASEURL, APIKEY, DEBUG_CONSOLE_ENABLED, DEBUG_CONSOLE_SECRET, SSL_ENABLED, SESSION_SECRET, OAUTH_JWT_SECRET, SMTP_CONFIGURED
@@ -337,26 +338,26 @@ async def debug_console_adjust_balence(username):
         return jsonify({'error': 'User not found'}), 404
     
     if set_balence is not None:
-        new_balence = float(set_balence)
+        _micro = _money.to_micro(float(set_balence), allow_negative=True)
         await async_db_query(
-            "UPDATE users SET balence = ? WHERE user_name = ?",
-            (new_balence, username)
-        )
+            _money.set_sql('user_name = ?'), (_micro, _micro, username))
+        new_balence = _money.to_yuan(_micro)
         logging.info(f"Debug Console set balence for user {username}: {new_balence}")
         return jsonify({
             'message': 'Balance updated',
             'new_balence': round(new_balence, 6)
         }), 200
     else:
-        current = user[0]['balence']
-        new_balence = current + amount
-        if new_balence < 0:
-            new_balence = 0
-        
+        _cur_micro = _money.to_micro(user[0]['balence'] or 0, allow_negative=True)
+        _new_micro = _cur_micro + _money.to_micro(amount, allow_negative=True)
+        if _new_micro < 0:
+            _new_micro = 0
+
         await async_db_query(
-            "UPDATE users SET balence = ? WHERE user_name = ?",
-            (new_balence, username)
-        )
+            _money.set_sql('user_name = ?'), (_new_micro, _new_micro, username))
+
+        current = _money.to_yuan(_cur_micro)
+        new_balence = _money.to_yuan(_new_micro)
         
         logging.info(f"Debug Console adjusted balence for user {username}: {amount:+}, new: {new_balence}")
         return jsonify({
@@ -474,13 +475,11 @@ async def debug_console_approve_recharge(req_id):
     if req['status'] != 'pending':
         return jsonify({'error': 'Request already processed'}), 400
     
-    user = await async_db_query("SELECT balence FROM users WHERE user_name = ?", (req['user_name'],))
-    if user:
-        new_balence = user[0]['balence'] + req['amount']
+    _micro = _money.to_micro(req['amount'] or 0, allow_negative=False)
+    if _micro > 0 and await async_db_query(
+            "SELECT id FROM users WHERE user_name = ?", (req['user_name'],)):
         await async_db_query(
-            "UPDATE users SET balence = ? WHERE user_name = ?",
-            (new_balence, req['user_name'])
-        )
+            _money.adjust_sql('user_name = ?'), (_micro, _micro, req['user_name']))
     
     import datetime
     now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -528,30 +527,31 @@ async def debug_console_reject_recharge(req_id):
 
 @debug_console_bp.route('/api/debug-console/sql', methods=['POST'])
 async def debug_console_sql_query():
-    """执行 SQL 查询（Debug Console 权限，只读）"""
+    """执行只读 SQL（Debug Console 权限）。
+
+    安全口径见 `sql_guard`：单条 SELECT/WITH、危险函数黑名单、强制外层 LIMIT。
+    旧实现只判断「以 SELECT 开头」，`SELECT pg_sleep(300)`、`load_extension()`、
+    以及 `SELECT 1; DROP TABLE users` 全都能过。
+    """
     ok, err = await _debug_console_auth()
     if not ok:
         return err
-    
+
     data = await request.get_json() or {}
-    sql = data.get('sql', '').strip()
-    
+    sql = (data.get('sql') or '').strip()
     if not sql:
         return jsonify({'error': 'SQL query required'}), 400
-    
-    sql_upper = sql.upper().strip()
-    if not sql_upper.startswith('SELECT'):
-        return jsonify({'error': 'Only SELECT queries are allowed for safety'}), 400
-    
-    limit = data.get('limit', 100)
-    limit = min(int(limit), 500)
-    
+
     try:
-        if 'LIMIT' not in sql_upper:
-            sql = sql.rstrip(';') + f" LIMIT {limit}"
-        
-        result = await async_db_query(sql)
-        
+        from ..sql_guard import validate_readonly_sql, SqlGuardError
+        safe_sql = validate_readonly_sql(sql, data.get('limit', 100))
+    except SqlGuardError as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        return jsonify({'error': f'invalid query: {e}'}), 400
+
+    try:
+        result = await async_db_query(safe_sql)
         return jsonify({
             'success': True,
             'rows': [dict(r) for r in result],

@@ -8,6 +8,7 @@ from typing import Literal
 
 from . import db
 from . import configs
+from . import money
 from . import pricing
 from . import subscription
 from .apikey import generate_uid
@@ -84,17 +85,31 @@ async def _record_usage_log(owner: str, model: str, input_text: str, output_text
 async def async_db_update_balence(owner: str, new_balence: float):
     """更新余额（供 Worker 调用）
     不再使用密码作为查询条件，直接按用户名更新
+
+    入参是「元」，落库走定点数 micro，旧浮点列在同一 UPDATE 内作镜像同步。
     """
+    micro = money.to_micro(new_balence, allow_negative=True)
+
     def _update():
         conn = _get_conn()
         with conn:
             cur = conn.cursor()
-            cur.execute(
-                "UPDATE users SET balence = ? WHERE user_name = ?",
-                (new_balence, owner)
-            )
+            money.write_balance(cur, micro, user_name=owner)
             conn.commit()
     await asyncio.to_thread(_update)
+
+
+def _select_balance_row(cur, owner: str):
+    """读余额行；未迁移老库按旧列名读（PG 报错会中止事务，故不能靠 try 探测）。"""
+    if money.MICRO_OK:
+        cur.execute(
+            "SELECT balance_micro, balence, allow_overdraft, max_overdraft "
+            "FROM users WHERE user_name = ?", (owner,))
+        return cur.fetchone()
+    cur.execute(
+        "SELECT balence, allow_overdraft, max_overdraft "
+        "FROM users WHERE user_name = ?", (owner,))
+    return cur.fetchone()
 
 
 def _atomic_pre_deduct_balence(owner: str, amount: float) -> tuple[bool, float, str]:
@@ -107,44 +122,49 @@ def _atomic_pre_deduct_balence(owner: str, amount: float) -> tuple[bool, float, 
       本次花费超过可用资金 → 拒绝（上层返回 402）。这是**唯一**的拦截点。
     - 放行之后，实际结算（输出费用、真实 token 对账差额）一律照扣，
       余额允许被扣成负数（可低于 -超支额度），下一笔预扣费时才重新判定。
+    - 全程用整数 micro 元运算（`money`），比较不再受浮点末位误差影响。
     """
-    if amount <= 0:
+    try:
+        amount_micro = money.to_micro(amount, allow_negative=False)
+    except money.MoneyError as e:
+        return False, 0.0, f"金额非法: {e}"
+    if amount_micro <= 0:
         return True, 0.0, "OK"
     conn = _get_conn()
     try:
         db.begin_write(conn)
-        covered = subscription.consume_quota(owner, amount, conn=conn)
-        remain = round(amount - covered, 6)
+        covered_micro = subscription.consume_quota_micro(owner, amount_micro, conn=conn)
+        remain_micro = amount_micro - covered_micro
         cur = conn.cursor()
-        cur.execute(
-            "SELECT balence, allow_overdraft, max_overdraft FROM users WHERE user_name = ?",
-            (owner,)
-        )
-        row = cur.fetchone()
+        row = _select_balance_row(cur, owner)
         if not row:
             conn.rollback()
             return False, 0.0, "User not found"
-        balence = float(row['balence'] or 0.0)
-        if remain <= 1e-9:
+        balence_micro = money.balance_micro_of(row)
+        if remain_micro <= 0:
             # 订阅额度已全额覆盖，不动余额
             conn.commit()
-            return True, balence, "OK"
+            return True, money.to_yuan(balence_micro), "OK"
         allow_od = bool(row['allow_overdraft'])
         # 超支额度：允许透支时最多还能多用多少（0 = 不允许透支）
-        allowance = float(row['max_overdraft'] or 0.0) if allow_od else 0.0
-        if allowance < 0:
-            allowance = 0.0
-        new_balence = round(balence - remain, 6)
+        allowance_micro = money.to_micro(row['max_overdraft'] or 0) if allow_od else 0
+        if allowance_micro < 0:
+            allowance_micro = 0
+        new_micro = balence_micro - remain_micro
         # 唯一的拦截点：花费超过「余额 + 超支额度」
-        if new_balence < -allowance - 1e-9:
+        if new_micro < -allowance_micro:
             conn.rollback()
-            if allowance > 0:
-                return False, balence, (f"余额不足：需 {remain:.6f}，当前 {balence:.6f}，"
-                                        f"可超支 {allowance:.6f}")
-            return False, balence, f"余额不足：需 {remain:.6f}，当前 {balence:.6f}"
-        cur.execute("UPDATE users SET balence = ? WHERE user_name = ?", (new_balence, owner))
+            if allowance_micro > 0:
+                return False, money.to_yuan(balence_micro), (
+                    f"余额不足：需 {money.fmt(remain_micro, 6)}，"
+                    f"当前 {money.fmt(balence_micro, 6)}，"
+                    f"可超支 {money.fmt(allowance_micro, 6)}")
+            return False, money.to_yuan(balence_micro), (
+                f"余额不足：需 {money.fmt(remain_micro, 6)}，"
+                f"当前 {money.fmt(balence_micro, 6)}")
+        money.write_balance(cur, new_micro, user_name=owner)
         conn.commit()
-        return True, new_balence, "OK"
+        return True, money.to_yuan(new_micro), "OK"
     except Exception as e:
         try:
             conn.rollback()
@@ -161,26 +181,34 @@ def _atomic_force_deduct_balence(owner: str, amount: float) -> float:
 
     先扣生效订阅的赠送额度，不足部分再从余额扣（额度与余额同一事务）。
     """
-    if amount <= 0:
+    try:
+        amount_micro = money.to_micro(amount, allow_negative=False)
+    except money.MoneyError as e:
+        logging.error(f"Force deduct invalid amount for {owner}: {e}")
+        return 0.0
+    if amount_micro <= 0:
         return 0.0
     conn = _get_conn()
     try:
         db.begin_write(conn)
-        covered = subscription.consume_quota(owner, amount, conn=conn)
-        remain = round(amount - covered, 6)
+        covered_micro = subscription.consume_quota_micro(owner, amount_micro, conn=conn)
+        remain_micro = amount_micro - covered_micro
         cur = conn.cursor()
-        cur.execute("SELECT balence FROM users WHERE user_name = ?", (owner,))
+        if money.MICRO_OK:
+            cur.execute("SELECT balance_micro, balence FROM users WHERE user_name = ?", (owner,))
+        else:
+            cur.execute("SELECT balence FROM users WHERE user_name = ?", (owner,))
         row = cur.fetchone()
         if not row:
             conn.rollback()
             return 0.0
-        balence = float(row['balence'] or 0.0)
-        new_balence = balence
-        if remain > 1e-9:
-            new_balence = round(balence - remain, 6)
-            cur.execute("UPDATE users SET balence = ? WHERE user_name = ?", (new_balence, owner))
+        balence_micro = money.balance_micro_of(row)
+        new_micro = balence_micro
+        if remain_micro > 0:
+            new_micro = balence_micro - remain_micro
+            money.write_balance(cur, new_micro, user_name=owner)
         conn.commit()
-        return new_balence
+        return money.to_yuan(new_micro)
     except Exception as e:
         try:
             conn.rollback()
@@ -198,44 +226,43 @@ def _atomic_refund_charge(owner: str, amount: float) -> float:
     之所以必须先还额度：赠送额度若被退成余额，等于把不可提现的赠金套现成
     可提现余额。额度没用过的请求（covered=0）则整额退余额，行为与旧版一致。
     """
-    if amount <= 0:
+    try:
+        amount_micro = money.to_micro(amount, allow_negative=False)
+    except money.MoneyError as e:
+        logging.error(f"Refund invalid amount for {owner}: {e}")
         return 0.0
-    back = subscription.refund_quota(owner, amount)
-    remain = round(amount - back, 6)
-    if remain <= 1e-9:
+    if amount_micro <= 0:
+        return 0.0
+    back_micro = subscription.refund_quota_micro(owner, amount_micro)
+    remain_micro = amount_micro - back_micro
+    if remain_micro <= 0:
         # 全部由额度覆盖，余额未动 —— 返回当前余额供调用方记录
         conn = _get_conn()
         try:
-            row = conn.cursor().execute(
-                "SELECT balence FROM users WHERE user_name = ?", (owner,)).fetchone()
-            return float(row['balence'] or 0.0) if row else 0.0
+            cur = conn.cursor()
+            return money.to_yuan(money.read_balance_micro(cur, user_name=owner))
         except Exception:
             return 0.0
         finally:
             conn.close()
-    return _atomic_add_balence(owner, remain)
+    return _atomic_add_balence_micro(owner, remain_micro)
 
 
-def _atomic_add_balence(owner: str, amount: float) -> float:
-    """事务中原子退还余额（API 调用失败时回退预扣费用），BEGIN IMMEDIATE 锁定行
-    返回退还后的余额
-    """
-    if amount <= 0:
+def _atomic_add_balence_micro(owner: str, delta_micro: int) -> float:
+    """事务中原子加余额（micro 入参），BEGIN IMMEDIATE 锁定行。返回加后的余额（元）。"""
+    if not delta_micro:
         return 0.0
     conn = _get_conn()
     try:
         db.begin_write(conn)
         cur = conn.cursor()
-        cur.execute("SELECT balence FROM users WHERE user_name = ?", (owner,))
-        row = cur.fetchone()
-        if not row:
+        affected = money.adjust_balance(cur, int(delta_micro), user_name=owner)
+        if not affected:
             conn.rollback()
             return 0.0
-        balence = float(row['balence'] or 0.0)
-        new_balence = round(balence + amount, 6)
-        cur.execute("UPDATE users SET balence = ? WHERE user_name = ?", (new_balence, owner))
+        new_micro = money.read_balance_micro(cur, user_name=owner)
         conn.commit()
-        return new_balence
+        return money.to_yuan(new_micro)
     except Exception as e:
         try:
             conn.rollback()
@@ -243,6 +270,68 @@ def _atomic_add_balence(owner: str, amount: float) -> float:
             pass
         logging.error(f"Add balence failed for {owner}: {e}")
         return 0.0
+    finally:
+        conn.close()
+
+
+def _atomic_add_balence(owner: str, amount: float) -> float:
+    """事务中原子退还余额（API 调用失败时回退预扣费用），BEGIN IMMEDIATE 锁定行
+    返回退还后的余额
+    """
+    try:
+        delta_micro = money.to_micro(amount, allow_negative=False)
+    except money.MoneyError as e:
+        logging.error(f"Add balence invalid amount for {owner}: {e}")
+        return 0.0
+    if delta_micro <= 0:
+        return 0.0
+    return _atomic_add_balence_micro(owner, delta_micro)
+
+
+def add_balance_micro_sync(owner: str | None = None, *, uid: str | None = None,
+                          delta_micro: int = 0) -> int:
+    """对外统一入口：按用户名或 uid 原子加减余额（micro），返回受影响行数。
+
+    供充值入账、管理端调整、兑换码、调度器批量加减等使用 —— 这些路径历史上
+    各自拼 ``UPDATE users SET balence = ...``，会绕过定点数真相源。
+    """
+    if not delta_micro:
+        return 0
+    conn = _get_conn()
+    try:
+        db.begin_write(conn)
+        cur = conn.cursor()
+        affected = money.adjust_balance(cur, int(delta_micro), user_name=owner, uid=uid)
+        conn.commit()
+        return affected or 0
+    except Exception as e:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        logging.error(f"add_balance_micro_sync failed ({owner or uid}): {e}")
+        return 0
+    finally:
+        conn.close()
+
+
+def set_balance_micro_sync(owner: str | None = None, *, uid: str | None = None,
+                           micro: int = 0) -> int:
+    """对外统一入口：把余额置为指定 micro，返回受影响行数（管理端改余额用）。"""
+    conn = _get_conn()
+    try:
+        db.begin_write(conn)
+        cur = conn.cursor()
+        affected = money.write_balance(cur, int(micro), user_name=owner, uid=uid)
+        conn.commit()
+        return affected or 0
+    except Exception as e:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        logging.error(f"set_balance_micro_sync failed ({owner or uid}): {e}")
+        return 0
     finally:
         conn.close()
 

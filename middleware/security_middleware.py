@@ -807,6 +807,32 @@ def _is_cors_endpoint(path: str) -> bool:
     return path.startswith('/oauth/') or path == '/api/oauth' or path.startswith('/api/oauth/')
 
 
+def _request_is_https() -> bool:
+    """本次请求对**客户端**而言是否 HTTPS（含反向代理终结 TLS 的情况）。
+
+    典型部署是 Cloudflare 隧道 / Nginx 回源 HTTP：源站看不到 TLS，`SSL_ENABLED`
+    也为 false，但公网访问的确实是 https。只看 `SSL_ENABLED` 会让 HSTS 永远不下发，
+    白白放弃防降级保护。
+
+    采信 `X-Forwarded-Proto` 的前提是**请求来自可信代理**（Cloudflare 或本机回环），
+    否则任意客户端伪造该头就能影响安全策略。
+    """
+    try:
+        if request.is_secure:
+            return True
+        proto = (request.headers.get('X-Forwarded-Proto') or '').split(',')[0].strip().lower()
+        if proto != 'https':
+            return False
+        try:
+            from ..cloudflare import is_cloudflare_request, is_loopback_client
+            return bool(is_cloudflare_request() or is_loopback_client())
+        except Exception:
+            # 无法判定代理身份时宁可不发，也不采信不可信头
+            return False
+    except Exception:
+        return False
+
+
 _ADMIN_ROUTE_PREFIXES = ('/admin', '/api/admin')
 
 
@@ -1244,10 +1270,16 @@ def register_middleware(app):
         # 显式覆盖而非"无头才补"，否则 Quart 预置的头会让本配置永远不生效。
         if STATIC_CACHE_MAX_AGE > 0 and request.path.startswith('/static/'):
             response.headers['Cache-Control'] = f'public, max-age={STATIC_CACHE_MAX_AGE}'
-        # HSTS：默认跟随 SSL_ENABLED（与历史行为一致）；显式配置 HSTS_ENABLED 可强制
-        # 开/关——供 Cloudflare 边缘 HTTPS + 源站 HTTP 的部署使用（纯 HTTP 响应浏览器
-        # 会忽略此头，故误发无害，但仍默认跟随 SSL_ENABLED 以保持行为可预期）。
-        hsts_active = HSTS_ENABLED if HSTS_ENABLED is not None else SSL_ENABLED
+        # HSTS：三种来源任一成立即下发
+        #   1. 显式配置 HSTS_ENABLED（true 强制开 / false 强制关）
+        #   2. SSL_ENABLED=true（源站自己终结 TLS）
+        #   3. 本次请求的**有效**协议是 https（Cloudflare 隧道 / 本机反代场景：
+        #      源站与回源都是 HTTP，SSL_ENABLED=false，旧逻辑因此从不发 HSTS，
+        #      公网明明走 HTTPS 却没有 STS 头，等于放弃了防降级/防劫持）
+        # 第 3 条只采信可信代理给出的 X-Forwarded-Proto，不信任意客户端，
+        # 否则任何人加个头就能污染 HSTS 策略。
+        hsts_active = HSTS_ENABLED if HSTS_ENABLED is not None else (
+            SSL_ENABLED or _request_is_https())
         if hsts_active:
             hsts_parts = [f'max-age={HSTS_MAX_AGE}']
             if HSTS_INCLUDE_SUBDOMAINS:

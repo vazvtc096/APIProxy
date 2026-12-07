@@ -19,6 +19,7 @@ import logging
 import time
 
 from . import db
+from . import money
 from .core_db import _get_conn, async_db_query
 
 logger = logging.getLogger('subscription')
@@ -63,14 +64,28 @@ def _ensure_quota_columns():
                 except Exception:
                     pass
             cur = conn.cursor()
-            for _table, _col in (("subscription_plans", "quota"),
-                                 ("user_subscriptions", "quota_granted"),
-                                 ("user_subscriptions", "quota_used")):
+            for _table, _col, _ddl in (
+                    ("subscription_plans", "quota", "REAL DEFAULT 0"),
+                    ("user_subscriptions", "quota_granted", "REAL DEFAULT 0"),
+                    ("user_subscriptions", "quota_used", "REAL DEFAULT 0"),
+                    # 定点数真相源（迁移 0016；同额度的 micro 口径整数）
+                    ("user_subscriptions", "quota_granted_micro", "BIGINT"),
+                    ("user_subscriptions", "quota_used_micro", "BIGINT")):
                 try:
-                    cur.execute(f"ALTER TABLE {_table} ADD COLUMN {_col} REAL DEFAULT 0")
+                    cur.execute(f"ALTER TABLE {_table} ADD COLUMN {_col} {_ddl}")
                 except Exception:
                     pass  # 列已存在（预期路径）
             try:
+                conn.commit()
+            except Exception:
+                pass
+            # 回填 micro（只填 NULL 行，幂等）
+            try:
+                cur.execute(
+                    "UPDATE user_subscriptions SET "
+                    "quota_granted_micro = CAST(ROUND(COALESCE(quota_granted, 0) * 1000000) AS BIGINT), "
+                    "quota_used_micro = CAST(ROUND(COALESCE(quota_used, 0) * 1000000) AS BIGINT) "
+                    "WHERE quota_granted_micro IS NULL OR quota_used_micro IS NULL")
                 conn.commit()
             except Exception:
                 pass
@@ -203,8 +218,10 @@ async def subscribe(user_name: str, plan_id: str) -> tuple:
     if not plan or not int(plan.get('active') or 0):
         return False, '套餐不存在或已下架', None
     price = round(float(plan.get('price') or 0.0), 6)
+    price_micro = money.to_micro(price, allow_negative=False)
     period_days = int(plan.get('period_days') or 30)
     quota = round(max(0.0, float(plan.get('quota') or 0.0)), 6)
+    quota_micro = money.to_micro(quota, allow_negative=False)
     now = int(time.time())
     expires = now + period_days * 86400
 
@@ -213,25 +230,39 @@ async def subscribe(user_name: str, plan_id: str) -> tuple:
     try:
         db.begin_write(conn)
         cur = conn.cursor()
-        cur.execute(
-            "SELECT balence, allow_overdraft, max_overdraft FROM users WHERE user_name = ?",
-            (user_name,))
+        try:
+            if money.MICRO_OK:
+                cur.execute(
+                    "SELECT balance_micro, balence, allow_overdraft, max_overdraft "
+                    "FROM users WHERE user_name = ?", (user_name,))
+            else:
+                cur.execute(
+                    "SELECT balence, allow_overdraft, max_overdraft FROM users WHERE user_name = ?",
+                    (user_name,))
+        except Exception:
+            # 未迁移老库：按旧列读，精度回到旧行为（PG 下不会走到这里，迁移已加列）
+            cur.execute(
+                "SELECT balence, allow_overdraft, max_overdraft FROM users WHERE user_name = ?",
+                (user_name,))
         row = cur.fetchone()
         if not row:
             conn.rollback()
             return False, '用户不存在', None
-        bal = float(row['balence'] or 0.0)
+        bal_micro = money.balance_micro_of(row)
         allow_od = bool(row['allow_overdraft'])
-        max_od = float(row['max_overdraft'] or 0.0)
-        new_bal = round(bal - price, 6)
-        overdraft = max(0.0, -new_bal)
-        if not allow_od and new_bal < 0:
+        max_od_micro = money.to_micro(row['max_overdraft'] or 0)
+        new_bal_micro = bal_micro - price_micro
+        overdraft_micro = max(0, -new_bal_micro)
+        if not allow_od and new_bal_micro < 0:
             conn.rollback()
-            return False, f'余额不足：需 ¥{price:.2f}，当前 ¥{bal:.2f}', None
-        if overdraft > max_od + 1e-9:
+            return False, (f'余额不足：需 ¥{money.fmt(price_micro)}，'
+                           f'当前 ¥{money.fmt(bal_micro)}'), None
+        if overdraft_micro > max_od_micro:
             conn.rollback()
-            return False, f'余额不足（超支超限）：需 ¥{price:.2f}，当前 ¥{bal:.2f}，限额 ¥{max_od:.2f}', None
-        cur.execute("UPDATE users SET balence = ? WHERE user_name = ?", (new_bal, user_name))
+            return False, (f'余额不足（超支超限）：需 ¥{money.fmt(price_micro)}，'
+                           f'当前 ¥{money.fmt(bal_micro)}，'
+                           f'限额 ¥{money.fmt(max_od_micro)}'), None
+        money.write_balance(cur, new_bal_micro, user_name=user_name)
 
         # 已有同套餐生效订阅 → 顺延；否则新建
         cur.execute(
@@ -247,12 +278,20 @@ async def subscribe(user_name: str, plan_id: str) -> tuple:
                 try:
                     cur.execute(
                         "UPDATE user_subscriptions SET expires_at = ?, quota_granted = ?, "
-                        "quota_used = 0, updated_at = ? WHERE id = ?",
-                        (new_expires, quota, now, existing['id']))
+                        "quota_used = 0, quota_granted_micro = ?, quota_used_micro = 0, "
+                        "updated_at = ? WHERE id = ?",
+                        (new_expires, quota, quota_micro, now, existing['id']))
                 except Exception:
-                    cur.execute(
-                        "UPDATE user_subscriptions SET expires_at = ?, updated_at = ? WHERE id = ?",
-                        (new_expires, now, existing['id']))
+                    try:
+                        cur.execute(
+                            "UPDATE user_subscriptions SET expires_at = ?, quota_granted = ?, "
+                            "quota_used = 0, updated_at = ? WHERE id = ?",
+                            (new_expires, quota, now, existing['id']))
+                    except Exception:
+                        # 该库连 quota_granted 都没有（只跑过 0009 之前）
+                        cur.execute(
+                            "UPDATE user_subscriptions SET expires_at = ?, updated_at = ? "
+                            "WHERE id = ?", (new_expires, now, existing['id']))
             else:
                 cur.execute(
                     "UPDATE user_subscriptions SET expires_at = ?, updated_at = ? WHERE id = ?",
@@ -269,13 +308,22 @@ async def subscribe(user_name: str, plan_id: str) -> tuple:
                 try:
                     cur.execute(
                         "INSERT INTO user_subscriptions "
-                        f"({_ins_cols}, quota_granted, quota_used) "
-                        f"VALUES ({_vals_inner}, ?, 0)",
-                        _ins_args + (quota,))
+                        f"({_ins_cols}, quota_granted, quota_used, "
+                        "quota_granted_micro, quota_used_micro) "
+                        f"VALUES ({_vals_inner}, ?, 0, ?, 0)",
+                        _ins_args + (quota, quota_micro))
                 except Exception:
-                    cur.execute(
-                        "INSERT INTO user_subscriptions "
-                        f"({_ins_cols}) VALUES ({_vals_inner})", _ins_args)
+                    try:
+                        cur.execute(
+                            "INSERT INTO user_subscriptions "
+                            f"({_ins_cols}, quota_granted, quota_used) "
+                            f"VALUES ({_vals_inner}, ?, 0)",
+                            _ins_args + (quota,))
+                    except Exception:
+                        # 该库连 quota_granted 都没有（只跑过 0009 之前）
+                        cur.execute(
+                            "INSERT INTO user_subscriptions "
+                            f"({_ins_cols}) VALUES ({_vals_inner})", _ins_args)
             else:
                 cur.execute(
                     "INSERT INTO user_subscriptions "
@@ -319,22 +367,60 @@ async def subscribe(user_name: str, plan_id: str) -> tuple:
     return True, msg, sub
 
 
+def _init_quota_row(cur, sub_id) -> None:
+    """把额度列从旧浮点列回填为 micro（仅当为 NULL，幂等）。"""
+    try:
+        cur.execute(
+            "UPDATE user_subscriptions SET "
+            "quota_granted_micro = CAST(ROUND(COALESCE(quota_granted, 0) * 1000000) AS BIGINT), "
+            "quota_used_micro = CAST(ROUND(COALESCE(quota_used, 0) * 1000000) AS BIGINT) "
+            "WHERE id = ? AND (quota_granted_micro IS NULL OR quota_used_micro IS NULL)",
+            (sub_id,))
+    except Exception:
+        # 未跑迁移 0016 的老库：保持旧浮点路径
+        pass
+
+
+def _quota_row_micro(row) -> dict:
+    """把一行订阅额度规范成 micro（未回填时按旧浮点列换算）。"""
+    granted = row['quota_granted_micro'] if 'quota_granted_micro' in row.keys() else None
+    used = row['quota_used_micro'] if 'quota_used_micro' in row.keys() else None
+    if granted is None:
+        granted = money.to_micro(row['quota_granted'] or 0)
+    if used is None:
+        used = money.to_micro(row['quota_used'] or 0)
+    return {'id': row['id'],
+            'granted_micro': int(granted or 0),
+            'used_micro': int(used or 0),
+            'needs_init': ('quota_granted_micro' in row.keys()
+                           and row['quota_granted_micro'] is None)}
+
+
 def _active_quota_rows(conn, user_name: str):
-    """取所有生效订阅的额度行，按到期时间升序（先消耗快过期的额度，避免浪费）。
+    """取所有生效订阅的额度行（micro），按到期时间升序（先消耗快过期的额度，避免浪费）。
 
     无订阅返回 []；缺列时永久降级额度功能并返回 []。
     """
     global _QUOTA_COLUMNS_OK
     if not _QUOTA_COLUMNS_OK:
         return []
+    now = int(time.time())
     try:
         cur = conn.cursor()
-        cur.execute(
-            "SELECT id, quota_granted, quota_used FROM user_subscriptions "
-            "WHERE user_name = ? AND status = 'active' AND expires_at > ? "
-            "ORDER BY expires_at ASC, id ASC",
-            (user_name, int(time.time())))
-        return list(cur.fetchall() or [])
+        try:
+            cur.execute(
+                "SELECT id, quota_granted, quota_used, "
+                "quota_granted_micro, quota_used_micro FROM user_subscriptions "
+                "WHERE user_name = ? AND status = 'active' AND expires_at > ? "
+                "ORDER BY expires_at ASC, id ASC",
+                (user_name, now))
+        except Exception:
+            cur.execute(
+                "SELECT id, quota_granted, quota_used FROM user_subscriptions "
+                "WHERE user_name = ? AND status = 'active' AND expires_at > ? "
+                "ORDER BY expires_at ASC, id ASC",
+                (user_name, now))
+        return [_quota_row_micro(r) for r in (cur.fetchall() or [])]
     except Exception as e:
         # 未跑迁移 0011 的老库：列不存在。额度是优惠层，降级不影响主链路。
         _QUOTA_COLUMNS_OK = False
@@ -342,23 +428,23 @@ def _active_quota_rows(conn, user_name: str):
         return []
 
 
-def consume_quota(owner: str, amount: float, conn=None) -> float:
-    """原子消耗生效订阅的额度，返回本次由额度覆盖的金额（0 = 未覆盖）。
+def consume_quota_micro(owner: str, amount_micro: int, conn=None) -> int:
+    """原子消耗生效订阅额度，返回本次由额度覆盖的 micro 金额（0 = 未覆盖）。
 
     conn 非空时复用调用方事务 —— 额度与余额必须同成败：若余额扣费随后失败回滚，
     额度也随事务回滚，不会出现「额度扣了但请求没跑成」。
 
     额度只是优惠层，任何异常都吞掉并返回 0（等价于全额走余额），绝不阻断计费。
     """
-    if not _QUOTA_COLUMNS_OK or amount is None or amount <= 0:
-        return 0.0
+    if not _QUOTA_COLUMNS_OK or not amount_micro or amount_micro <= 0:
+        return 0
     if conn is not None:
-        return _consume_quota_txn(conn, owner, amount)
+        return _consume_quota_txn(conn, owner, int(amount_micro))
     try:
         c = _get_conn()
         try:
             db.begin_write(c)
-            covered = _consume_quota_txn(c, owner, amount)
+            covered = _consume_quota_txn(c, owner, int(amount_micro))
             c.commit()
             return covered
         except Exception as e:
@@ -367,15 +453,24 @@ def consume_quota(owner: str, amount: float, conn=None) -> float:
             except Exception:
                 pass
             logger.error(f"consume_quota failed for {owner}: {e}")
-            return 0.0
+            return 0
         finally:
             c.close()
     except Exception as e:
         logger.error(f"consume_quota conn failed for {owner}: {e}")
+        return 0
+
+
+def consume_quota(owner: str, amount: float, conn=None) -> float:
+    """兼容包装：入参/返回都是「元」（内部走 micro）。"""
+    try:
+        micro = money.to_micro(amount, allow_negative=False)
+    except money.MoneyError:
         return 0.0
+    return money.to_yuan(consume_quota_micro(owner, micro, conn=conn))
 
 
-def _consume_quota_txn(conn, owner: str, amount: float) -> float:
+def _consume_quota_txn(conn, owner: str, amount_micro: int) -> int:
     """在已开启的事务内扣减额度（不提交、不关连接）。
 
     多套餐并存时按到期顺序**逐条**消耗，累计到 amount 为止，返回总额度覆盖额。
@@ -385,90 +480,115 @@ def _consume_quota_txn(conn, owner: str, amount: float) -> float:
     try:
         rows = _active_quota_rows(conn, owner)
         if not rows:
-            return 0.0
-        need = float(amount)
-        covered = 0.0
+            return 0
+        need = int(amount_micro)
+        covered = 0
         cur = conn.cursor()
         for row in rows:
-            if need <= 1e-9:
+            if need <= 0:
                 break
-            granted = float(row['quota_granted'] or 0.0)
-            used = float(row['quota_used'] or 0.0)
-            remain = granted - used
-            if remain <= 1e-9:
+            remain = row['granted_micro'] - row['used_micro']
+            if remain <= 0:
                 continue
-            cover = round(min(need, remain), 6)
-            if cover <= 0:
+            take = min(need, remain)
+            if take <= 0:
                 continue
+            if row.get('needs_init'):
+                _init_quota_row(cur, row['id'])
             # 条件更新保证并发下不超额：额度被别的并发请求抢先耗尽时本次覆盖 0
-            cur.execute(
-                "UPDATE user_subscriptions SET quota_used = quota_used + ?, updated_at = ? "
-                "WHERE id = ? AND quota_used + ? <= quota_granted + ?",
-                (cover, int(time.time()), row['id'], cover, 1e-9))
+            try:
+                cur.execute(
+                    "UPDATE user_subscriptions SET quota_used_micro = quota_used_micro + ?, "
+                    "quota_used = (quota_used_micro + ?) / 1000000.0, updated_at = ? "
+                    "WHERE id = ? AND quota_used_micro + ? <= quota_granted_micro",
+                    (take, take, int(time.time()), row['id'], take))
+            except Exception:
+                cur.execute(
+                    "UPDATE user_subscriptions SET quota_used = quota_used + ?, updated_at = ? "
+                    "WHERE id = ? AND quota_used + ? <= quota_granted + ?",
+                    (money.to_yuan(take), int(time.time()), row['id'],
+                     money.to_yuan(take), 1e-9))
             if (cur.rowcount or 0) <= 0:
                 continue
-            covered += cover
-            need -= cover
-        return round(covered, 6)
+            covered += take
+            need -= take
+        return covered
     except Exception as e:
         logger.error(f"consume_quota txn failed for {owner}: {e}")
-        return 0.0
+        return 0
 
 
-def refund_quota(owner: str, amount: float) -> float:
-    """退还订阅额度（请求失败/对账多退时），返回实际退还的金额。
+def refund_quota_micro(owner: str, amount_micro: int) -> int:
+    """退还订阅额度（请求失败/对账多退时），返回实际退还的 micro 金额。
 
     只回退 quota_used，绝不写回余额 —— 否则赠送额度可被套现成可提现余额。
     """
-    if not _QUOTA_COLUMNS_OK or amount is None or amount <= 0:
-        return 0.0
+    if not _QUOTA_COLUMNS_OK or not amount_micro or amount_micro <= 0:
+        return 0
     try:
         c = _get_conn()
         try:
             db.begin_write(c)
-            # 与扣费相反：先还刚消耗过的（到期较晚的），逐条回退，累计到 amount。
-            # 只回退 quota_used，绝不写回余额 —— 否则赠送额度可被套现成可提现余额。
             rows = _active_quota_rows(c, owner)
             if not rows:
                 c.rollback()
-                return 0.0
-            need = float(amount)
-            backed = 0.0
+                return 0
+            need = int(amount_micro)
+            backed = 0
             cur = c.cursor()
             for row in reversed(rows):
-                if need <= 1e-9:
+                if need <= 0:
                     break
-                used = float(row['quota_used'] or 0.0)
-                if used <= 1e-9:
+                used = row['used_micro']
+                if used <= 0:
                     continue
-                back = round(min(need, used), 6)
+                back = min(need, used)
                 if back <= 0:
                     continue
-                cur.execute(
-                    "UPDATE user_subscriptions SET quota_used = quota_used - ?, updated_at = ? "
-                    "WHERE id = ? AND quota_used - ? >= ?",
-                    (back, int(time.time()), row['id'], back, -1e-9))
+                if row.get('needs_init'):
+                    _init_quota_row(cur, row['id'])
+                try:
+                    cur.execute(
+                        "UPDATE user_subscriptions SET quota_used_micro = quota_used_micro - ?, "
+                        "quota_used = (quota_used_micro - ?) / 1000000.0, updated_at = ? "
+                        "WHERE id = ? AND quota_used_micro - ? >= 0",
+                        (back, back, int(time.time()), row['id'], back))
+                except Exception:
+                    cur.execute(
+                        "UPDATE user_subscriptions SET quota_used = quota_used - ?, updated_at = ? "
+                        "WHERE id = ? AND quota_used - ? >= ?",
+                        (money.to_yuan(back), int(time.time()), row['id'],
+                         money.to_yuan(back), -1e-9))
                 if (cur.rowcount or 0) <= 0:
                     continue
                 backed += back
                 need -= back
             if backed <= 0:
                 c.rollback()
-                return 0.0
+                return 0
             c.commit()
-            return round(backed, 6)
+            return backed
         except Exception as e:
             try:
                 c.rollback()
             except Exception:
                 pass
             logger.error(f"refund_quota failed for {owner}: {e}")
-            return 0.0
+            return 0
         finally:
             c.close()
     except Exception as e:
         logger.error(f"refund_quota conn failed for {owner}: {e}")
+        return 0
+
+
+def refund_quota(owner: str, amount: float) -> float:
+    """兼容包装：入参/返回都是「元」（内部走 micro）。"""
+    try:
+        micro = money.to_micro(amount, allow_negative=False)
+    except money.MoneyError:
         return 0.0
+    return money.to_yuan(refund_quota_micro(owner, micro))
 
 
 async def cancel_subscription(user_name: str, sub_id: int | None = None,

@@ -1,8 +1,12 @@
 """订阅套餐配置页：/admin/plans 接 /api/admin/plans 的 CRUD。"""
+import os
 import uuid
 
 import pytest
 from conftest import CSRF_TOKEN
+
+# 仓库根（= APIProxy 包目录）。不要写死本地绝对路径（CI 无 E:/Code）。
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 @pytest.mark.asyncio
@@ -23,7 +27,7 @@ async def test_plans_page_requires_admin(client):
 
 
 def test_sidebar_links_to_plan_admin():
-    src = open('E:/Code/APIProxy/templates/_sidebar.html', encoding='utf-8').read()
+    src = open(os.path.join(_ROOT, 'templates', '_sidebar.html'), encoding='utf-8').read()
     assert 'href="/admin/plans"' in src
     assert "active_page == 'plans_admin'" in src
 

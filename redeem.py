@@ -8,6 +8,7 @@ import secrets
 import logging
 
 from . import db
+from . import money
 
 
 def _get_conn():
@@ -135,8 +136,9 @@ def redeem(code: str, user_name: str) -> tuple:
         if cur.rowcount != 1:
             conn.rollback()
             return False, '兑换码无效或已被使用'
-        cur.execute("UPDATE users SET balence = COALESCE(balence, 0) + ? WHERE user_name = ?",
-                    (amount, user_name))
+        _credit_micro = money.to_micro(amount, allow_negative=False)
+        cur.execute(money.adjust_sql('user_name = ?'),
+                    (_credit_micro, _credit_micro, user_name))
         conn.commit()
         return True, f'兑换成功：+{amount:.4f} 元'
     except Exception as e:

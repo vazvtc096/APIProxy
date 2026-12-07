@@ -4,6 +4,7 @@ from ..app import app
 from ..core import *
 from .. import social, oauth, upstreams, pricing
 from .. import hooks as _hooks
+from .. import money as _money
 from .. import announcements as _ann
 from ..apikey import APIKey, hash_password, verify_password, generate_uid, _get_user_by_name, _verify_user_password
 from ..configs import BASEURL, APIKEY, DEBUG_CONSOLE_ENABLED, DEBUG_CONSOLE_SECRET, SSL_ENABLED, SESSION_SECRET, OAUTH_JWT_SECRET, SMTP_CONFIGURED
@@ -22,6 +23,25 @@ import json
 import datetime
 
 admin_bp = Blueprint('admin', __name__)
+
+
+@admin_bp.before_request
+async def _admin_write_rate_limit():
+    """管理端写操作统一限流（按账号/IP）。
+
+    /api/admin/* 有 60 多个写端点（改余额、封禁、审批充值、改配置……），此前
+    只有全局 WAF 180 rpm 兜底。管理员会话一旦被劫持，攻击者能在几十秒内把
+    不可逆操作刷完（改余额、批量封号）。这里对非只读方法单独收紧。
+    """
+    if request.method in ('GET', 'HEAD', 'OPTIONS'):
+        return
+    try:
+        allowed, _remaining = _check_rate_limit('admin_write')
+    except Exception:
+        # 限流自身故障不能阻断管理后台可用性；审计日志会记下这次调用
+        return
+    if not allowed:
+        return jsonify({'error': 'Too many admin write requests, please slow down'}), 429
 
 
 # ---------- 管理员操作审计（blueprint 级 after_request 自动落库）----------
@@ -300,10 +320,11 @@ async def admin_approve_recharge(request_id):
                 WHERE request_id = ?
             """, (admin_uid, admin_name, remark, request_id))
             
-            # 增加用户余额
+            # 增加用户余额（micro 口径）
+            _credit_micro = _money.to_micro(req_dict['amount'] or 0, allow_negative=False)
             cur.execute(
-                "UPDATE users SET balence = balence + ? WHERE uid = ?",
-                (req_dict['amount'], req_dict['user_uid'])
+                _money.adjust_sql('uid = ?'),
+                (_credit_micro, _credit_micro, req_dict['user_uid'])
             )
             
             conn.commit()
@@ -428,17 +449,19 @@ async def admin_adjust_balence(uid):
     if not user:
         return jsonify({'error': 'User not found'}), 404
     
-    current_balence = user.get('balence', 0) or 0
-    new_balence = current_balence + amount
+    # 定点数口径：整数 micro 加减，判负也用它，避免浮点末位误差放过 -0.000001
+    current_micro = _money.to_micro(user.get('balence', 0) or 0, allow_negative=True)
+    new_micro = current_micro + _money.to_micro(amount, allow_negative=True)
+    current_balence = _money.to_yuan(current_micro)
+    new_balence = _money.to_yuan(new_micro)
     
     # 余额不能为负
-    if new_balence < 0:
+    if new_micro < 0:
         return jsonify({'error': 'Balance cannot be negative'}), 400
     
     # 更新余额
     await async_db_query(
-        "UPDATE users SET balence = ? WHERE uid = ?",
-        (new_balence, uid)
+        _money.set_sql('uid = ?'), (new_micro, new_micro, uid)
     )
     
     admin_name = session['user']

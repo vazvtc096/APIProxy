@@ -383,7 +383,11 @@ def _get_pg_pool():
         # _used 条目永久卡死 → 启动自检后持续 "connection pool exhausted"。
         # minconn=8：匹配默认线程池 8 线程（4 逻辑核 + 4），空闲连接全部保留，
         # 避免每请求 connect/close 握手churn；maxconn=20 为 8 线程的 2.5 倍余量。
-        _PG_POOL = psycopg2.pool.ThreadedConnectionPool(8, 20, DATABASE_URL)
+        # timezone=UTC：强制会话时区为 UTC。否则 PG 的 CURRENT_TIMESTAMP（timestamptz）
+        # 写入 TIMESTAMP 列时按服务器本地时区落成墙钟，与 SQLite（恒为 UTC 文本）
+        # 差出一个时区偏移，跨库比较/统计趋势图直接错位。统一到 UTC 后两者同义。
+        _PG_POOL = psycopg2.pool.ThreadedConnectionPool(
+            8, 20, DATABASE_URL, options='-c timezone=UTC')
         return _PG_POOL
 
 

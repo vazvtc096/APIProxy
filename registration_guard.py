@@ -7,16 +7,15 @@
    的输入框。真人不可能填，脚本却会「见到 input 就填」。
 2. **保留用户名**：admin / root / support / official 之类一律不许注册，
    避免钓鱼页仿冒官方客服。
-3. **单 IP 注册配额**：内存滑动窗口，默认 24 小时内同一 IP 最多 5 个新账号。
-   单实例部署足够（`instance_lock` 保证只有一个进程写库）；重启即清零，
-   是「防批量」而不是「防长期」手段。
+3. **单 IP 注册配额**：默认 24 小时内同一 IP 最多 5 个新账号。
+   **跨 worker 共享**（`distributed_state`：Redis 优先，无 Redis 退回进程内，
+   此时启动器会把并发压回 1，见 `ensure_single_worker_safe`），不依赖数据库。
 
 真正的「是不是人」判定交给 Cloudflare Turnstile（见 `turnstile.py`）。
 本模块只处理「行为特征」，不产生额外网络请求，也不依赖数据库。
 """
 
-import threading
-import time
+from . import distributed_state
 
 __all__ = [
     'HONEYPOT_FIELDS',
@@ -40,10 +39,11 @@ RESERVED_USERNAMES = frozenset({
 })
 
 IP_DAILY_LIMIT = 5
-_IP_WINDOW = 86400.0
+_IP_WINDOW = 86400
 
-_reg_lock = threading.Lock()
-_reg_by_ip: dict[str, list[float]] = {}
+
+def _ip_key(ip: str) -> str:
+    return f'regip:{ip}'
 
 
 def honeypot_hit(data) -> bool:
@@ -70,37 +70,18 @@ def username_allowed(name: str) -> bool:
     return n not in RESERVED_USERNAMES
 
 
-def _prune(arr: list[float], now: float) -> list[float]:
-    return [t for t in arr if now - t < _IP_WINDOW]
-
-
 def register_ip_ok(ip: str, limit: int = IP_DAILY_LIMIT) -> bool:
     """该 IP 在窗口内是否还有注册配额。空 IP 不限制（内网/健康检查场景）。"""
     key = str(ip or '').strip()
     if not key:
         return True
-    now = time.time()
-    with _reg_lock:
-        arr = _prune(_reg_by_ip.get(key, []), now)
-        if arr:
-            _reg_by_ip[key] = arr
-        else:
-            _reg_by_ip.pop(key, None)
-        return len(arr) < int(limit)
+    # 用计数器（而非时间戳数组）：Redis 侧只需 INCR + EXPIRE，跨 worker 原子一致
+    return distributed_state.get_int(_ip_key(key)) < int(limit)
 
 
 def note_registration(ip: str) -> None:
-    """注册成功后记账。"""
+    """注册成功后记账（24 小时窗口，跨 worker 共享）。"""
     key = str(ip or '').strip()
     if not key:
         return
-    now = time.time()
-    with _reg_lock:
-        arr = _prune(_reg_by_ip.get(key, []), now)
-        arr.append(now)
-        _reg_by_ip[key] = arr
-        # 顺手清理过期条目，避免字典无限增长
-        if len(_reg_by_ip) > 4096:
-            for k in list(_reg_by_ip.keys()):
-                if not _prune(_reg_by_ip.get(k, []), now):
-                    _reg_by_ip.pop(k, None)
+    distributed_state.incr(_ip_key(key), _IP_WINDOW)

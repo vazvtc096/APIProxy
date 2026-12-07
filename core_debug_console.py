@@ -10,6 +10,7 @@ from quart import request, jsonify, session
 from .apikey import _get_user_by_name, verify_password
 from .configs import DEBUG_CONSOLE_ENABLED
 from .core_db import _get_conn
+from . import money as _money
 from .core_net_utils import _ip_in_cidr
 from .core_security_utils import _is_safe_username, MIN_PASSWORD_LENGTH
 
@@ -540,10 +541,8 @@ def _debug_console_cmd_set_balence(conn, cur, args) -> dict:
     if not cur.fetchone():
         return {'success': False, 'output': f'用户 {username} 不存在', 'data': {}}
     
-    cur.execute(
-        "UPDATE users SET balence = ? WHERE user_name = ?",
-        (amount, username)
-    )
+    _micro = _money.to_micro(amount, allow_negative=True)
+    cur.execute(_money.set_sql('user_name = ?'), (_micro, _micro, username))
     conn.commit()
     
     output = f"用户 {username} 余额已设置为 {amount:.6f} 元"
@@ -559,17 +558,14 @@ def _debug_console_cmd_add_balence(conn, cur, args) -> dict:
     username = args[0]
     amount = float(args[1])
     
-    cur.execute("SELECT id, balence FROM users WHERE user_name = ?", (username,))
-    user = cur.fetchone()
-    if not user:
+    cur.execute("SELECT id FROM users WHERE user_name = ?", (username,))
+    if not cur.fetchone():
         return {'success': False, 'output': f'用户 {username} 不存在', 'data': {}}
     
-    new_balence = user['balence'] + amount
-    cur.execute(
-        "UPDATE users SET balence = ? WHERE user_name = ?",
-        (new_balence, username)
-    )
+    _micro = _money.to_micro(amount, allow_negative=True)
+    cur.execute(_money.adjust_sql('user_name = ?'), (_micro, _micro, username))
     conn.commit()
+    new_balence = _money.to_yuan(_money.read_balance_micro(cur, user_name=username))
     
     output = f"用户 {username} 余额增加 {amount:.6f} 元\n当前余额：{new_balence:.6f} 元"
     return {'success': True, 'output': output, 'data': {'username': username, 'added': amount, 'new_balence': new_balence}}
@@ -622,11 +618,9 @@ def _debug_console_cmd_approve_recharge(conn, cur, args) -> dict:
         (now, request_id)
     )
     
-    # 增加用户余额
-    cur.execute(
-        "UPDATE users SET balence = balence + ? WHERE user_name = ?",
-        (req['amount'], req['user_name'])
-    )
+    # 增加用户余额（micro 口径，避免浮点累加漂移）
+    _micro = _money.to_micro(req['amount'] or 0, allow_negative=False)
+    cur.execute(_money.adjust_sql('user_name = ?'), (_micro, _micro, req['user_name']))
     conn.commit()
     
     output = f"充值请求 {request_id} 已通过\n用户：{req['user_name']}\n金额：{req['amount']} 元"

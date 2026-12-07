@@ -11,6 +11,8 @@ import time
 import logging
 from typing import Optional, Dict, Any, List
 
+from . import money
+
 # 从配置模块导入数据库路径
 try:
     from .configs import DB_PATH
@@ -318,42 +320,46 @@ class TaskExecutor:
             return False, "金额必须为正数"
         
         affected = 0
-        
+        delta_micro = money.to_micro(amount, allow_negative=False)
+        if delta_micro <= 0:
+            return False, "金额必须为正数"
+
         if scope == 'all_users':
-            # 给所有用户增加余额
+            # 给所有用户增加余额（micro 口径）
             result = _db_query(
-                "UPDATE users SET balence = balence + ?",
-                (amount,)
+                money.adjust_sql('1=1'),
+                (delta_micro, delta_micro)
             )
             affected = result if isinstance(result, int) else 0
-            
+
         elif scope == 'specific_user':
             # 给指定用户增加余额
             uid = params.get('uid')
             if not uid:
                 return False, "缺少用户UID"
             result = _db_query(
-                "UPDATE users SET balence = balence + ? WHERE uid = ?",
-                (amount, uid)
+                money.adjust_sql('uid = ?'),
+                (delta_micro, delta_micro, uid)
             )
             affected = result if isinstance(result, int) else 0
-            
+
         elif scope == 'user_group':
-            # 按条件筛选用户
+            # 按条件筛选用户（余额条件也走 micro，避免浮点边界误判）
             min_balence = params.get('min_balence')
             max_balence = params.get('max_balence')
-            
-            sql = "UPDATE users SET balence = balence + ? WHERE 1=1"
-            args = [amount]
-            
+
+            conds = []
+            args = []
             if min_balence is not None:
-                sql += " AND balence >= ?"
-                args.append(float(min_balence))
+                conds.append("COALESCE(balance_micro, 0) >= ?")
+                args.append(money.to_micro(float(min_balence), allow_negative=True))
             if max_balence is not None:
-                sql += " AND balence <= ?"
-                args.append(float(max_balence))
-            
-            result = _db_query(sql, args)
+                conds.append("COALESCE(balance_micro, 0) <= ?")
+                args.append(money.to_micro(float(max_balence), allow_negative=True))
+
+            where = " AND ".join(conds) if conds else "1=1"
+            result = _db_query(money.adjust_sql(where),
+                               (delta_micro, delta_micro) + tuple(args))
             affected = result if isinstance(result, int) else 0
         
         # 记录交易
@@ -377,21 +383,24 @@ class TaskExecutor:
             return False, "金额必须为正数"
         
         affected = 0
-        
+        deduct_micro = money.to_micro(amount, allow_negative=False)
+        if deduct_micro <= 0:
+            return False, "金额必须为正数"
+
         if scope == 'all_users':
             result = _db_query(
-                "UPDATE users SET balence = balence - ? WHERE balence >= ?",
-                (amount, amount)
+                money.adjust_sql('COALESCE(balance_micro, 0) >= ?'),
+                (-deduct_micro, -deduct_micro, deduct_micro)
             )
             affected = result if isinstance(result, int) else 0
-            
+
         elif scope == 'specific_user':
             uid = params.get('uid')
             if not uid:
                 return False, "缺少用户UID"
             result = _db_query(
-                "UPDATE users SET balence = balence - ? WHERE uid = ? AND balence >= ?",
-                (amount, uid, amount)
+                money.adjust_sql('uid = ? AND COALESCE(balance_micro, 0) >= ?'),
+                (-deduct_micro, -deduct_micro, uid, deduct_micro)
             )
             affected = result if isinstance(result, int) else 0
         

@@ -18,6 +18,12 @@ import sys
 import tempfile
 import textwrap
 
+# 仓库根（= APIProxy 包目录）与其父目录（用于子进程 sys.path）。
+# 绝不写死 E:/Code 之类本地绝对路径：CI 跑在 Linux runner 上，硬编码会让
+# 这些用例在 CI 里 100% 失败（这正是本项目 CI 长期全红的根因之一）。
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_PKG_PARENT = os.path.dirname(_ROOT)
+
 import pytest
 
 # 强制隔离到 sqlite（本机 config.yaml 是 postgres 真库，绝不能连上去）。
@@ -86,7 +92,7 @@ def test_no_vulnerable_loopback_heuristic_remains():
     """
     import glob
 
-    root = "E:/Code/APIProxy"
+    root = _ROOT
     offenders = []
     for path in glob.glob(os.path.join(root, "**", "*.py"), recursive=True):
         norm = path.replace("\\", "/")
@@ -104,7 +110,7 @@ def test_internal_endpoints_use_shared_gate():
     """4 个 /internal/* 端点必须统一走 internal_secret_ok（恒定时间 + 真实对端）。"""
     for rel in ("cache_store.py", "routes/audit_routes.py",
                 "routes/auth_routes.py", "routes/console_routes.py"):
-        src = open(os.path.join("E:/Code/APIProxy", rel), encoding="utf-8").read()
+        src = open(os.path.join(_ROOT, rel), encoding="utf-8").read()
         assert "internal_secret_ok(" in src, rel
 
 
@@ -117,8 +123,8 @@ def test_audit_export_rejects_path_traversal_format():
     res = core_console._cmd_audit_export([evil])
     assert res["success"] is False
     assert "不支持" in res["output"]
-    # 旧实现在 CWD（E:/Code）向上两级写出。确认没有产生该文件。
-    target = os.path.abspath(os.path.join("E:/Code", evil))
+    # 旧实现在 CWD 向上两级写出。确认没有产生该文件。
+    target = os.path.abspath(os.path.join(_PKG_PARENT, evil))
     assert not os.path.exists(target)
 
 
@@ -145,9 +151,9 @@ def test_env_var_introduces_missing_config_key():
     tmp = tempfile.mkdtemp(prefix="apx_env_")
     empty = os.path.join(tmp, "empty.yaml")
     open(empty, "w", encoding="utf-8").close()
-    code = textwrap.dedent("""
+    code = textwrap.dedent(f"""
         import sys
-        sys.path.insert(0, r"E:/Code")
+        sys.path.insert(0, {_PKG_PARENT!r})
         from APIProxy import configs
         print("SECRET=" + repr(configs.OAUTH_JWT_SECRET))
         print("BASEURL=" + repr(configs._get("baseurl")))
@@ -161,7 +167,7 @@ def test_env_var_introduces_missing_config_key():
         "APIPROXY_WAF_ENABLED": "true",
     })
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                       cwd="E:/Code/APIProxy", env=env)
+                       cwd=_ROOT, env=env)
     assert "SECRET='ENV-ONLY-SECRET'" in r.stdout, r.stdout + r.stderr
     assert "BASEURL='https://env.example'" in r.stdout, r.stdout + r.stderr
     assert "WAF=True" in r.stdout, r.stdout + r.stderr
@@ -171,7 +177,7 @@ def test_dotenv_is_loaded():
     """.env 里的键值必须被自动读取（引号与行内注释按规则处理）。"""
     tmp = tempfile.mkdtemp(prefix="apx_dotenv_")
     with open(os.path.join(tmp, "configs.py"), "w", encoding="utf-8") as f:
-        f.write(open("E:/Code/APIProxy/configs.py", encoding="utf-8").read())
+        f.write(open(os.path.join(_ROOT, "configs.py"), encoding="utf-8").read())
     with open(os.path.join(tmp, ".env"), "w", encoding="utf-8") as f:
         f.write("# comment\nAPIPROXY_OAUTH_JWT_SECRET=dotenv-secret\n")
         f.write('SOME_KEY="quoted value"\nOTHER=plain # inline\n')

@@ -462,9 +462,11 @@ class APIKey:
         conn = _get_conn()
         with conn:
             cursor = conn.cursor()
+            from . import money as _money
+            _micro = _money.to_micro(value, allow_negative=True)
             cursor.execute(
-                "UPDATE users SET balence = ? WHERE user_name = ?",
-                (value, self.owner)
+                _money.set_sql('user_name = ?'),
+                (_micro, _micro, self.owner)
             )
             conn.commit()
 

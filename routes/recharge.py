@@ -7,6 +7,7 @@ from ..app import app
 from ..core import *
 from .. import social, oauth, upstreams, pricing
 from .. import hooks as _hooks
+from .. import money as _money
 from .. import announcements as _ann
 from .. import payments as _payments
 from .. import db as _db
@@ -277,13 +278,13 @@ async def _credit_request(request_id: str, order_no: str, channel: str, amount: 
             if cur.rowcount != 1:
                 conn.rollback()
                 return True, "已入账（并发幂等命中）"
+            _credit_micro = _money.to_micro(amount, allow_negative=False)
             cur.execute(
-                "UPDATE users SET balence = COALESCE(balence, 0) + ? WHERE user_name = ?",
-                (amount, req['user_name'])
+                _money.adjust_sql('user_name = ?'),
+                (_credit_micro, _credit_micro, req['user_name'])
             )
-            cur.execute("SELECT balence FROM users WHERE user_name = ?", (req['user_name'],))
-            row = cur.fetchone()
-            new_bal = float(row['balence'] or 0.0) if row else 0.0
+            new_bal = _money.to_yuan(
+                _money.read_balance_micro(cur, user_name=req['user_name']))
             cur.execute(
                 """INSERT INTO balence_transactions
                    (transaction_id, user_uid, user_name, type, amount, balence_after, related_id, remark)

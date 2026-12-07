@@ -45,6 +45,7 @@ import threading
 import time
 
 from .apikey import hash_password, verify_password
+from . import distributed_state as _state
 
 logger = logging.getLogger('pay_password')
 
@@ -71,13 +72,11 @@ MIN_LEN = 6
 MAX_LEN = 64
 
 # 支付密码在线爆破防护：同一账号 60 秒内 5 次失败 → 锁 5 分钟。
-# 单进程内存计数（本项目单实例运行，instance_lock 保证），无需落库。
+# 计数走 distributed_state（Redis 优先；无 Redis 时进程内，启动器会把
+# WEB_CONCURRENCY 压回 1，保证「5 次」不会变成「5×worker 次」）。
 _FAIL_WINDOW = 60.0
 _FAIL_LIMIT = 5
 _LOCK_SECONDS = 300.0
-_fails: dict[str, list[float]] = {}
-_locked_until: dict[str, float] = {}
-_lock = threading.Lock()
 _ensured = False
 
 
@@ -265,35 +264,34 @@ def signals(owner: str) -> dict:
 
 
 # ---------- 失败计数 ----------
+#
+# 跨 worker 共享（distributed_state：Redis 优先，无 Redis 退回进程内）。
+# 进程内计数的后果：n 个 worker 就等于把允许的尝试次数放大 n 倍，
+# 6 位支付密码的爆破成本随之骤降。
+
+def _fail_key(owner: str) -> str:
+    return f'pwfail:{owner}'
+
+
+def _lock_key(owner: str) -> str:
+    return f'pwlock:{owner}'
+
 
 def _check_locked(owner: str) -> bool:
-    now = time.time()
-    with _lock:
-        until = _locked_until.get(owner, 0)
-        if until > now:
-            return True
-        if until:
-            _locked_until.pop(owner, None)
-    return False
+    return _state.has_flag(_lock_key(owner))
 
 
 def _record_fail(owner: str) -> None:
-    now = time.time()
-    with _lock:
-        arr = [t for t in _fails.get(owner, []) if now - t < _FAIL_WINDOW]
-        arr.append(now)
-        _fails[owner] = arr
-        if len(arr) >= _FAIL_LIMIT:
-            _locked_until[owner] = now + _LOCK_SECONDS
-            _fails.pop(owner, None)
-            logger.warning(f"[security] pay password locked for {owner} "
-                           f"({_FAIL_LIMIT} failures / {int(_FAIL_WINDOW)}s)")
+    n = _state.incr(_fail_key(owner), _FAIL_WINDOW)
+    if n >= _FAIL_LIMIT:
+        _state.set_flag(_lock_key(owner), _LOCK_SECONDS)
+        _state.clear(_fail_key(owner))
+        logger.warning(f"[security] pay password locked for {owner} "
+                       f"({_FAIL_LIMIT} failures / {int(_FAIL_WINDOW)}s)")
 
 
 def _clear_fails(owner: str) -> None:
-    with _lock:
-        _fails.pop(owner, None)
-        _locked_until.pop(owner, None)
+    _state.clear(_fail_key(owner), _lock_key(owner))
 
 
 # ---------- 校验 ----------

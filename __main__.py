@@ -274,6 +274,21 @@ def init_database() -> None:
     except Exception as e:
         logger.warning(f"pay_password.ensure_columns failed: {e}")
 
+    # 金额定点数列 + 旧浮点镜像回填（正式迁移 0016）
+    # 回填必须跑在第一个计费请求之前，否则 write_balance 会与 NULL 真相源分叉。
+    try:
+        from . import money as _money
+        _money.ensure_columns()
+        _mstat = _money.repair_consistency()
+        if _mstat.get('drift'):
+            logger.warning(
+                f"money mirror drift detected on startup: {_mstat} "
+                f"（有代码绕过 money 模块直接改了 users.balence）")
+        else:
+            logger.info(f"money fixed point ready: {_mstat}")
+    except Exception as e:
+        logger.warning(f"money.ensure_columns failed: {e}")
+
     # 安全子系统审计表（上网行为 / 堡垒机 / 审计服务器 / 认证服务器）
     try:
         from .init_db import ensure_subsystem_tables
@@ -490,8 +505,11 @@ def serve_https() -> None:
     # 优雅停机：收到 SIGTERM/SIGINT 后最多等待 30s 让在途请求完成再退出
     config.graceful_timeout = float(os.getenv('GRACEFUL_TIMEOUT', '30'))
     config.keep_alive_timeout = 5
-    # 生产并发：默认按 CPU 核数起 worker，可用 WEB_CONCURRENCY 覆盖
-    config.workers = int(os.getenv('WEB_CONCURRENCY', '1'))
+    # 生产并发：默认按 CPU 核数起 worker，可用 WEB_CONCURRENCY 覆盖。
+    # 若配置了多 worker 但 Redis 不可用，进程内保护（注册配额/支付密码锁定）
+    # 会各算各的 → 等于失效，这里会把它压回 1 并记录 ERROR。
+    from .distributed_state import ensure_single_worker_safe
+    config.workers = ensure_single_worker_safe(int(os.getenv('WEB_CONCURRENCY', '1')))
     # worker 回收：每处理 N 个请求后自动重启该 worker，缓解长周期内存泄漏/资源滞留。
     # 可用 --web-max-requests / 配置文件 / APIPROXY_WEB_MAX_REQUESTS 环境变量设置。
     # 注意：Hypercorn 语义中 None 才是「关闭」；若传 0，首个请求完成后即触发优雅
@@ -601,8 +619,10 @@ def _serve_http_hypercorn(host: str, port: int, debug: bool) -> None:
     # 优雅停机：收到 SIGTERM/SIGINT 后最多等待 30s 让在途请求完成再退出
     cfg.graceful_timeout = float(os.getenv('GRACEFUL_TIMEOUT', '30'))
     cfg.keep_alive_timeout = 5
-    # 生产并发：默认单 worker（HTTP 单机），可用 WEB_CONCURRENCY 覆盖
-    cfg.workers = int(os.getenv('WEB_CONCURRENCY', '1'))
+    # 生产并发：默认单 worker（HTTP 单机），可用 WEB_CONCURRENCY 覆盖。
+    # 多 worker 只在 Redis 可用时才放行（见 ensure_single_worker_safe）。
+    from .distributed_state import ensure_single_worker_safe
+    cfg.workers = ensure_single_worker_safe(int(os.getenv('WEB_CONCURRENCY', '1')))
     # worker 回收：每处理 N 个请求后自动重启该 worker。
     # Hypercorn 语义：None=关闭；传 0 会导致首请求后进程静默退出（见 serve_https 注释）。
     _max_requests = int(configs.WEB_MAX_REQUESTS)

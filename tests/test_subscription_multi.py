@@ -22,7 +22,8 @@ def mdb(tmp_path):
     path = tmp_path / "multi_sub.db"
     conn = sqlite3.connect(str(path))
     conn.execute("CREATE TABLE users (user_name TEXT PRIMARY KEY, user_password TEXT, "
-                 "balence REAL, uid TEXT, email TEXT, allow_overdraft REAL DEFAULT 0, "
+                 "balence REAL, balance_micro BIGINT, uid TEXT, email TEXT, "
+                 "allow_overdraft REAL DEFAULT 0, "
                  "max_overdraft REAL DEFAULT 0)")
     conn.execute("""CREATE TABLE subscription_plans (
         id TEXT PRIMARY KEY, name TEXT, description TEXT, price REAL, period_days INTEGER,
@@ -31,6 +32,7 @@ def mdb(tmp_path):
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_uid TEXT, user_name TEXT, plan_id TEXT,
         started_at INTEGER, expires_at INTEGER, status TEXT, auto_renew INTEGER,
         quota_granted REAL DEFAULT 0, quota_used REAL DEFAULT 0,
+        quota_granted_micro BIGINT, quota_used_micro BIGINT,
         created_at INTEGER, updated_at INTEGER)""")
     conn.commit()
     conn.close()
