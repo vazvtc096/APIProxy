@@ -17,6 +17,8 @@ from .. import waf as _waf
 from .. import tokenpolicy as _tokenpolicy
 from .. import budget as _budget
 from .. import subscription as _subscription
+from .. import pay_password as _pay_password
+from ..web_urls import login_redirect_url as _login_redirect_url
 
 user_bp = Blueprint('user', __name__)
 
@@ -248,23 +250,21 @@ async def delete_account():
         return jsonify({'error': 'Not logged in'}), 401
     
     data = await request.get_json() or {}
-    password = data.get('password', '')
-    
-    if not password:
-        return jsonify({'error': 'Password required for confirmation'}), 400
-    
+
     username = session['user']
     user = await async_db_query("SELECT * FROM users WHERE user_name = ?", (username,))
     if not user:
         return jsonify({'error': 'User not found'}), 404
-    
+
     # 不能删除管理员
     if user[0].get('is_admin'):
         return jsonify({'error': 'Admin account cannot be deleted'}), 400
-    
-    # 验证密码
-    if not verify_password(password, user[0]['user_password']):
-        return jsonify({'error': 'Password incorrect'}), 400
+
+    # 二次验证：独立支付密码 / 动态验证码 / 通行密钥（绝不复用登录密码）
+    _su_ok, _su_reason = await _pay_password.web_step_up(username, data)
+    if not _su_ok:
+        _body, _code = _pay_password.step_up_fail(username, _su_reason)
+        return jsonify(_body), _code
     
     uid = user[0].get('uid')
     
@@ -630,10 +630,99 @@ async def cancel_my_subscription(sub_id: int):
 @user_bp.route('/plans', methods=['GET'])
 async def plans_page():
     if 'user' not in session:
-        return redirect('/login')
+        return redirect(_login_redirect_url(request))
     return await render_template('plans.html')
 
 
 # ---------- 会话管理（多设备登录限制） ----------
 
 
+
+
+# ---------- 支付密码（独立于登录密码）与敏感操作二次验证 ----------
+#
+# 历史问题：转账 / 红包 / 注销等高风险操作复用登录密码确认，登录密码泄露或
+# 会话被劫持即等于资金口令泄露；OIDC 自动建号拿到的是随机密码，用户无从得知。
+# 现在统一走 pay_password.step_up：支付密码 / 动态验证码 / 通行密钥，任一即可，
+# 登录密码不再被接受作为资金因子。
+
+
+def _pay_signals(st: dict) -> dict:
+    return {
+        'has_pay_password': bool(st.get('has_pay_password')),
+        'can_totp': bool(st.get('totp_enabled')),
+        'can_passkey': int(st.get('passkey_count') or 0) > 0,
+    }
+
+
+@user_bp.route('/api/user/pay-password', methods=['GET'])
+async def pay_password_state():
+    """支付密码状态：是否已设置、可用因子、设置时间。"""
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    owner = session['user']
+    await asyncio.to_thread(_pay_password.ensure_once)
+    st = await asyncio.to_thread(_pay_password.state, owner)
+    if not st.get('exists'):
+        return jsonify({'error': 'User not found'}), 404
+    return jsonify({'state': st, 'signals': _pay_signals(st)}), 200
+
+
+@user_bp.route('/api/user/pay-password', methods=['POST'])
+async def pay_password_set():
+    """设置 / 修改支付密码。
+
+    首次设置：有登录密码的账号需再验证登录密码 / TOTP / Passkey 之一；
+    修改：需当前支付密码 / TOTP / Passkey 之一。
+    新支付密码不得与登录密码相同。
+    """
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    allowed, _ = _check_rate_limit('pay_password')
+    if not allowed:
+        return jsonify({'error': 'Too many requests, please try again later'}), 429
+
+    owner = session['user']
+    await asyncio.to_thread(_pay_password.ensure_once)
+    data = await request.get_json() or {}
+    new_pw = str(data.get('new_password') or data.get('pay_password') or '')
+    old_pay = str(data.get('old_password') or '')
+    login_pw = str(data.get('login_password') or '')
+    code = str(data.get('totp_code') or data.get('code') or '')
+    assertion = data.get('passkey') if isinstance(data.get('passkey'), dict) else None
+
+    passkey_ok = False
+    if assertion:
+        passkey_ok = await _pay_password.verify_stepup_assertion(assertion, owner)
+
+    ok, err = await asyncio.to_thread(
+        _pay_password.set_pay_password, owner, new_pw,
+        old_pay=old_pay, login_password=login_pw, totp_code=code, passkey_ok=passkey_ok)
+    st = await asyncio.to_thread(_pay_password.state, owner)
+    if not ok:
+        return jsonify({'error': err, 'state': st, 'signals': _pay_signals(st)}), 400
+    return jsonify({'ok': True, 'state': st, 'signals': _pay_signals(st)}), 200
+
+
+@user_bp.route('/api/user/stepup/passkey/options', methods=['POST'])
+async def stepup_passkey_options():
+    """为敏感操作下发通行密钥挑战（purpose=stepup，绑定当前账号，一次性）。"""
+    if 'user' not in session:
+        return jsonify({'error': 'Not logged in'}), 401
+    allowed, _ = _check_rate_limit('stepup')
+    if not allowed:
+        return jsonify({'error': 'Too many requests, please try again later'}), 429
+
+    owner = session['user']
+    from .. import webauthn as _wa
+    creds = await asyncio.to_thread(_wa.list_credentials, owner)
+    if not creds:
+        return jsonify({'error': 'no_passkey'}), 404
+    allow = [{'id': c['credential_id'], 'type': 'public-key',
+              'transports': c.get('transports') or []} for c in creds]
+    rid = _wa.rp_id()
+    opts = _wa.authentication_options(allow, rid=rid)
+    session[_pay_password.STEPUP_SESSION_KEY] = _wa.make_challenge_record(
+        opts['challenge'], purpose='stepup', user=owner, rp_id=rid,
+        origins=_wa.allowed_origins(rid))
+    return jsonify({'options': opts}), 200

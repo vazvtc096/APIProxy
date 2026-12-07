@@ -534,6 +534,28 @@ _TRANSLATIONS: dict = {
         "js.ui.hol_added": "Added",
         "js.ui.sch_start": "Start time",
         "js.ui.sch_end": "End time",
+
+        # ---- 敏感操作二次验证弹窗（支付密码 / 动态码 / 通行密钥） ----
+        "js.su_title": "Confirm action",
+        "js.su_sub_default": "Confirm it is you. Choose one of the methods below.",
+        "js.su_tab_pay": "Payment password",
+        "js.su_tab_totp": "Authenticator code",
+        "js.su_tab_pk": "Passkey",
+        "js.su_pay_ph": "Enter payment password",
+        "js.su_pay_hint": "The payment password is separate from your login password. 5 wrong attempts lock it for 5 minutes.",
+        "js.su_need_pay": "Payment password required",
+        "js.su_totp_ph": "TOTP or recovery code",
+        "js.su_totp_hint": "Open your authenticator app and enter the 6-digit code, or use a one-time recovery code.",
+        "js.su_need_totp": "Authenticator code required",
+        "js.su_use_passkey": "Verify with passkey",
+        "js.su_pk_hint": "Your device will prompt for fingerprint, face or PIN. No password needed.",
+        "js.su_pk_cancelled": "Cancelled or timed out",
+        "js.su_pk_fail": "Passkey verification failed",
+        "js.su_cancel": "Cancel",
+        "js.su_confirm": "Confirm",
+        "js.su_need_setup_title": "Set a payment password first",
+        "js.su_need_setup_sub": "The payment password protects transfers, red packets and account deletion. It is independent of your login password.",
+        "js.su_go_setup": "Go to settings",
     },
 }
 

@@ -1865,4 +1865,55 @@ PAIRS = {
     "['一', '二', '三', '四', '五', '六', '日']":
         "['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']",
     "'我'": "'Me'",
+
+    # ------------------------------------------------------------------
+    # 支付密码（独立于登录密码）与敏感操作二次验证
+    # ------------------------------------------------------------------
+    "支付密码是独立于登录密码的资金口令，用于转账、发红包、注销账号等敏感操作。两者不能相同；修改登录密码不会影响支付密码。":
+        "The payment password is a funds credential separate from your login password. It "
+        "guards transfers, red packets and account deletion. They must differ; changing your "
+        "login password never affects the payment password.",
+    "支付密码": "Payment password",
+    "检查中…": "Checking…",
+    "状态：已设置": "Status: set",
+    "状态：未设置": "Status: not set",
+    "当前支付密码": "Current payment password",
+    "当前密码（可留空）": "Current password (optional)",
+    "外部登录账号可留空": "Leave blank for external-login accounts",
+    "该账号通过外部登录创建，尚无本地登录密码；留空即可设置第一个密码。":
+        "This account was created via external sign-in and has no local password yet. "
+        "Leave it blank to set your first password.",
+    "登录密码（首次设置需再确认一次身份）": "Login password (confirm identity for the first setup)",
+    "请输入当前口令": "Enter the current credential",
+    "也可以改用动态验证码或通行密钥确认": "You can also confirm with an authenticator code or a passkey",
+    "新支付密码": "New payment password",
+    "至少 6 位": "At least 6 characters",
+    "不要与登录密码相同": "Must differ from your login password",
+    "确认新支付密码": "Confirm new payment password",
+    "再次输入": "Enter it again",
+    "保存支付密码": "Save payment password",
+    "用通行密钥确认": "Confirm with passkey",
+    "支付密码至少 6 位": "The payment password must be at least 6 characters",
+    "两次输入的新支付密码不一致": "The two payment passwords do not match",
+    "请先填写新支付密码（至少 6 位）":
+        "Enter the new payment password first (at least 6 characters)",
+    "支付密码已保存": "Payment password saved",
+    "保存失败": "Save failed",
+    "确认身份": "Confirm identity",
+    "选择通行密钥（或动态验证码）完成身份确认。":
+        "Use a passkey (or an authenticator code) to confirm your identity.",
+    "注销账户": "Delete account",
+    "注销后账号数据不可恢复，请先完成身份验证。":
+        "Deleting the account is irreversible. Verify your identity first.",
+    "最后确认：真要注销这个账户吗？": "Final check: really delete this account?",
+    "安全确认": "Security check",
+    "提交后将弹出验证：支付密码 / 动态验证码 / 通行密钥，任选其一。":
+        "Submitting opens a verification prompt: payment password, authenticator code or "
+        "passkey — any one of them.",
+    "提交后弹出验证：支付密码 / 动态验证码 / 通行密钥，任选其一。":
+        "A verification prompt appears after submitting: payment password, authenticator "
+        "code or passkey — any one of them.",
+    "确认转账": "Confirm transfer",
+    "确认发送红包": "Confirm red packet",
+    "请输入支付密码": "Enter payment password",
 }

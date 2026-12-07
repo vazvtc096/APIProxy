@@ -229,8 +229,11 @@ async def _create_local_user(username: str, email: str) -> str:
     uid = generate_uid()
     # 外部登录账号：随机长密码（永不允许密码登录，除非用户自行设置）
     pw = secrets.token_urlsafe(24)
+    # password_set=0：明确标记「用户不知道这个密码」，
+    # 避免设置页 / 资金操作把它当成可用的登录密码来要求用户输入。
     await async_db_query(
-        "INSERT INTO users (user_name, user_password, balence, uid, email) VALUES (?, ?, 0, ?, ?)",
+        "INSERT INTO users (user_name, user_password, balence, uid, email, password_set) "
+        "VALUES (?, ?, 0, ?, ?, 0)",
         (username, hash_password(pw), uid, email or ''))
     try:
         await _ann.ensure_admin_friendship(uid, username)

@@ -28,7 +28,18 @@ from .. import honeypot as _honeypot
 from .. import ja3_threat as _ja3threat
 from .. import bot_score as _botscore
 from .. import configs as _seq_configs
-from ..ui_kit import UI_CSS, UI_DARK_CSS, UI_JS
+from ..ui_kit import (UI_CSS, UI_DARK_CSS, UI_JS, UI_STEPUP_CSS,
+                      UI_STEPUP_JS, UI_BASE_JS)
+
+
+def _mount_prefix_js() -> str:
+    """把挂载点前缀渲染成 JS 字符串字面量（经 json 转义，注入安全）。"""
+    try:
+        import json
+        from ..configs import MOUNT_PATH
+        return json.dumps(str(MOUNT_PATH or ''), ensure_ascii=False)
+    except Exception:
+        return "''"
 
 
 # 事件委托脚本：替代内联 onclick/oninput 等内联事件处理器（CSP 移除 'unsafe-inline' 后，
@@ -1211,7 +1222,7 @@ def register_middleware(app):
             "default-src 'self'; "
             # script-src：移除 'unsafe-inline'（XSS 核心防线），内联脚本用 nonce，
             # strict-dynamic 让 nonce 脚本动态加载的子脚本也被信任；CDN 源为旧浏览器兜底。
-            f"script-src 'self' 'nonce-{nonce}' 'strict-dynamic' https://cdn.jsdelivr.net; "
+            f"script-src 'self' 'nonce-{nonce}' 'strict-dynamic' https://cdn.jsdelivr.net https://challenges.cloudflare.com; "
             # style-src：CSP2/3 规范——指令里出现 nonce 时 'unsafe-inline' 被忽略，
             # 曾导致全站 style="..." 内联属性被静默丢弃（86 处死样式：图表容器高度塌陷、
             # 聊天气泡对齐全废、弹窗打不开等）。拆分为 -elem / -attr：
@@ -1222,7 +1233,10 @@ def register_middleware(app):
             f"style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
             "img-src 'self' data: https:; "
             "font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; "
-            "connect-src 'self'; "
+            "connect-src 'self' https://challenges.cloudflare.com; "
+            # Turnstile 的验证 widget 跑在 challenges.cloudflare.com 的 iframe 里；
+            # 不显式放行会回落到 default-src 'self'，widget 直接不渲染。
+            "frame-src 'self' https://challenges.cloudflare.com; "
             "frame-ancestors 'none'"
         )
         # 静态资源缓存：Quart 默认对 /static/ 下发 max-age=43200（12 小时），
@@ -1349,7 +1363,7 @@ def register_middleware(app):
             head_match = re.search(r'<head\b[^>]*>', html, flags=re.IGNORECASE)
             if head_match:
                 html = html[:head_match.end()] + '\n  ' + meta + '\n  ' + head_extra + html[head_match.end():]
-            ui_style = ('\n<style nonce="' + nonce + '">' + UI_CSS + '</style>\n')
+            ui_style = ('\n<style nonce="' + nonce + '">' + UI_CSS + UI_STEPUP_CSS + '</style>\n')
             head_end = html.lower().rfind('</head>')
             if head_end != -1:
                 html = html[:head_end] + ui_style + html[head_end:]
@@ -1360,8 +1374,9 @@ def register_middleware(app):
             # 只在最后一个 </body> 前注入脚本，避免命中模板/JS 注释里的字面量
             body_pos = html.lower().rfind('</body>')
             if body_pos != -1:
-                injected = (_CSRF_PATCH_JS + _EVENT_DELEGATION_JS + _THEME_UI_JS
-                            + _THEME_CHARTS_JS + UI_JS).replace(
+                injected = (UI_BASE_JS.replace('__APX_MOUNT_PREFIX__', _mount_prefix_js())
+                            + _CSRF_PATCH_JS + _EVENT_DELEGATION_JS + _THEME_UI_JS
+                            + _THEME_CHARTS_JS + UI_JS + UI_STEPUP_JS).replace(
                     '<script>', '<script nonce="' + nonce + '">'
                 )
                 html = html[:body_pos] + '\n' + injected + html[body_pos:]

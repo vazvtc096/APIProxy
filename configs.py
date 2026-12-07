@@ -57,6 +57,10 @@ def _load_dotenv():
             if pos != -1:
                 val = val[:pos].rstrip()
         os.environ.setdefault(key, val)
+        # 同时注入 APIPROXY_<KEY>：configs 里走 _get() 的配置项（SMTP_* 等）
+        # 只认 _RAW，而 _RAW 的环境变量合并只收集 APIPROXY_ 前缀的键。
+        # 若只写裸键，这些配置在 .env 里写了也不生效（真实踩过：SMTP_SERVER=127.0.0.1:25 不识别）。
+        os.environ.setdefault("APIPROXY_" + key.upper(), val)
 
 
 _load_dotenv()
@@ -318,12 +322,69 @@ SMTP_SETTINGS = {
     "user": _get("SMTP_USER", "") or "",
     "pass": _get("SMTP_PASS", "") or "",
     "from": _get("SMTP_FROM", "APIProxy"),
+    # 认证策略：auto（默认，有账号密码就认证，否则只允许本机/内网中继不认证）
+    #           always / never
+    "auth": (_get("SMTP_AUTH", "auto") or "auto").strip().lower(),
 }
+
+# 本机 / 内网地址：这些中继（如 127.0.0.1:25 的 postfix）通常不做 SMTP AUTH，
+# 旧实现要求「用户名 + 密码都非空」才算已配置，导致这类部署被判为未配置。
+_LOCAL_RELAY_HOSTS = frozenset({"localhost", "localhost.localdomain", "::1", "[::1]", "0.0.0.0"})
+
+
+def _is_local_relay_host(host: str) -> bool:
+    """是否本机 / 内网中继地址（免认证 SMTP 的典型场景）。
+
+    用 ipaddress 做语义判断，**不用字符串前缀**去比 IP —— 后者是历史安全
+    缺陷（按字面量前缀判断会把伪造域名当成回环地址放行）。
+    """
+    import ipaddress
+
+    h = (host or "").strip().lower().strip("[]")
+    if not h:
+        return False
+    if h in _LOCAL_RELAY_HOSTS:
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    return bool(ip.is_loopback or ip.is_private or ip.is_link_local)
+
+
+def smtp_requires_auth() -> bool:
+    """是否需要 SMTP 认证（随设置页热改实时变化）。
+
+    auto：给了用户名和密码就认证；没给则视为免认证中继。
+    """
+    s = SMTP_SETTINGS or {}
+    mode = str(s.get("auth") or "auto").lower()
+    if mode in ("always", "true", "1", "yes", "on"):
+        return True
+    if mode in ("never", "false", "0", "no", "off"):
+        return False
+    return bool(s.get("user") and s.get("pass"))
 
 
 def smtp_configured() -> bool:
-    """SMTP 是否已配置（用户名 + 密码均非空才视为可用；随 WebUI 修改实时变化）。"""
-    return bool(SMTP_SETTINGS.get("user") and SMTP_SETTINGS.get("pass"))
+    """SMTP 是否已配置（随设置页热改实时变化）。
+
+    判定规则：
+      1. server 必须非空（占位默认值也算，代表愿意发信）；
+      2. 有用户名 + 密码 → 已配置（需认证的公网邮箱）；
+      3. 没凭据时，只有「本机 / 内网中继」或显式 SMTP_AUTH=never 才视为已配置，
+         避免只改端口却仍指向 smtp.163.com 时误报可用。
+    """
+    s = SMTP_SETTINGS or {}
+    server = str(s.get("server") or "").strip()
+    if not server:
+        return False
+    if s.get("user") and s.get("pass"):
+        return True
+    mode = str(s.get("auth") or "auto").lower()
+    if mode in ("never", "false", "0", "no", "off"):
+        return True
+    return _is_local_relay_host(server)
 
 
 SMTP_SERVER = SMTP_SETTINGS["server"]
@@ -333,6 +394,18 @@ SMTP_PASS = SMTP_SETTINGS["pass"]
 SMTP_FROM = SMTP_SETTINGS["from"]
 # SMTP 是否已配置（兼容旧引用的 import 时快照，勿在热路径使用）
 SMTP_CONFIGURED = smtp_configured()
+
+# ---------- Cloudflare Turnstile（注册 / 找回密码人机验证） ----------
+# 两个键配齐即启用；不配置时完全不影响原有滑块 / 邮箱验证码流程。
+# .env 里可直接写裸键（TURNSTILE_SITE_KEY=...），_load_dotenv 会同步注入
+# APIPROXY_<KEY> 供 _RAW 合并，_get 才能读到。
+TURNSTILE_SITE_KEY = _get("TURNSTILE_SITE_KEY", "") or ""
+TURNSTILE_SECRET_KEY = _get("TURNSTILE_SECRET_KEY", "") or ""
+TURNSTILE_ENABLED = _get_bool("TURNSTILE_ENABLED", bool(TURNSTILE_SECRET_KEY))
+# 校验请求本身失败（网络不可达 / 5xx）时是否放行；默认拒绝（fail-closed）
+TURNSTILE_FAIL_OPEN = _get_bool("TURNSTILE_FAIL_OPEN", False)
+TURNSTILE_VERIFY_URL = _get("TURNSTILE_VERIFY_URL", "") or ""
+TURNSTILE_TIMEOUT = _get_float("TURNSTILE_TIMEOUT", 8.0)
 
 # ---------- Debug Console 远程控制台 ----------
 DEBUG_CONSOLE_ENABLED = _get_bool("DEBUG_CONSOLE_ENABLED", True)

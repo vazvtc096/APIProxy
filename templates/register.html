@@ -400,6 +400,18 @@
                         <button type="button" class="btn-refresh" id="captchaRefresh">{{ t('auth.captcha_refresh') }}</button>
                     </div>
                 </div>
+                {% if turnstile_site_key %}
+                <div class="form-group full" style="margin-bottom:8px;">
+                    <div class="cf-turnstile" data-sitekey="{{ turnstile_site_key }}" data-theme="auto"></div>
+                </div>
+                <script nonce="{{ csp_nonce }}" src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+                {% endif %}
+                <!-- 蜜罐字段：真人看不见；脚本会「见到 input 就填」，填了即被拒 -->
+                <div aria-hidden="true" style="position:absolute;left:-9999px;top:-9999px;width:0;height:0;overflow:hidden;">
+                    <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
+                    <input type="text" id="company_url" name="company_url" tabindex="-1" autocomplete="off">
+                    <input type="text" id="fax_number" name="fax_number" tabindex="-1" autocomplete="off">
+                </div>
                 <button type="submit" class="btn-primary" id="registerBtn">
                     <span id="registerBtnText">{{ t('auth.register') }}</span>
                 </button>
@@ -437,7 +449,8 @@
             try {
                 const res = await fetch('/api/captcha/mode');
                 const data = await res.json();
-                captchaMode = !data.smtp_configured;
+                // Turnstile 启用时不再需要滑块（人机验证已由 Cloudflare 完成）
+                captchaMode = !data.smtp_configured && !data.turnstile_enabled;
             } catch (e) {
                 captchaMode = false;
             }
@@ -546,6 +559,13 @@
                 if (!code) { showError(apxT('js.enter_code')); return; }
                 payload = { username, email, code, password };
             }
+
+            // 蜜罐字段 + Turnstile token 一并提交（后端据此判定是否脚本）
+            payload.website = (document.getElementById('website') || {}).value || '';
+            payload.company_url = (document.getElementById('company_url') || {}).value || '';
+            payload.fax_number = (document.getElementById('fax_number') || {}).value || '';
+            const tsField = document.querySelector('[name="cf-turnstile-response"]');
+            if (tsField) payload.cf_turnstile_response = tsField.value;
 
             setButtonLoading(registerBtn, true, apxT('js.register'));
 

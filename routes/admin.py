@@ -1097,12 +1097,18 @@ async def admin_set_password(uid):
     if not any(c.isdigit() for c in new_password):
         return jsonify({'error': 'Password must contain at least one number'}), 400
     
-    # 更新密码
+    # 更新密码（管理员指定了真实密码 → password_set=1，用户从此刻起知道它）
     password_hash = hash_password(new_password)
-    await async_db_query(
-        "UPDATE users SET user_password = ? WHERE uid = ?",
-        (password_hash, uid)
-    )
+    try:
+        await async_db_query(
+            "UPDATE users SET user_password = ?, password_set = 1 WHERE uid = ?",
+            (password_hash, uid)
+        )
+    except Exception:
+        await async_db_query(
+            "UPDATE users SET user_password = ? WHERE uid = ?",
+            (password_hash, uid)
+        )
     
     # 踢掉所有会话
     await async_db_query("DELETE FROM sessions WHERE user_uid = ?", (uid,))
@@ -1111,6 +1117,35 @@ async def admin_set_password(uid):
     logging.info(f"Admin changed password for user {user['user_name']} (UID: {uid}), admin: {admin_name}")
     
     return jsonify({'message': 'Password updated successfully'}), 200
+
+
+@admin_bp.route('/api/admin/user/<uid>/pay-password/reset', methods=['POST'])
+async def admin_reset_pay_password(uid):
+    """清空用户支付密码（忘记支付密码且未启用 TOTP / 通行密钥时的救急通道）。
+
+    管理员看不到、也无法设置他人的支付密码 —— 只能清空，由用户下次
+    资金操作时在已登录会话里重新设置。
+    """
+    err = await _require_admin()
+    if err:
+        return err
+
+    user = await _get_user_by_uid(uid)
+    if not user:
+        return jsonify({'error': 'User not found'}), 404
+
+    from ..system_users import is_system_uid as _is_sys_uid3
+    if _is_sys_uid3(uid):
+        return jsonify({'error': '系统虚拟用户不可重置支付密码'}), 403
+
+    from .. import pay_password as _pay_password
+    await asyncio.to_thread(_pay_password.ensure_once)
+    ok = await asyncio.to_thread(_pay_password.clear_pay_password, user['user_name'])
+    if not ok:
+        return jsonify({'error': '重置失败，请重试'}), 500
+    logging.info(f"Admin reset pay password for {user['user_name']} (UID: {uid}), "
+                 f"admin: {session['user']}")
+    return jsonify({'ok': True, 'message': '支付密码已清空，用户下次资金操作需重新设置'}), 200
 
 
 @admin_bp.route('/api/admin/user/<uid>/overdraft', methods=['POST'])

@@ -49,6 +49,9 @@ _ATTR_PATH_RE = re.compile(
 )
 _CSS_URL_RE = re.compile(r'(?i)url\(\s*(?P<q>["\']?)(?P<p>/(?!/)[^)"\'\s]*)(?P=q)\s*\)')
 _JS_STRING_RE = re.compile(r'(?P<q>["\'])(?P<p>/(?!/)[^"\'\s<>()`\\]*)(?P=q)')
+# 模板字符串：`/api/user/${id}`。反引号是合法的内联 JS 写法，旧实现只认
+# 单/双引号，导致挂载点下这类请求全部丢前缀 404。
+_JS_TPL_RE = re.compile(r'(?P<q>`)(?P<p>/(?!/)[^`\\]*)(?P=q)')
 _SCRIPT_BLOCK_RE = re.compile(r'(?is)(<script\b[^>]*>)(.*?)(</script\s*>)')
 _STYLE_BLOCK_RE = re.compile(r'(?is)(<style\b[^>]*>)(.*?)(</style\s*>)')
 
@@ -128,7 +131,11 @@ def rewrite_html_urls(html: str, prefix: str, roots=frozenset()) -> str:
             new = _mapped(mm.group("p"), prefix, roots, allow_root=False)
             return mm.group(0) if new is None else mm.group("q") + new + mm.group("q")
 
-        stash.append(head + _JS_STRING_RE.sub(_js, body) + tail)
+        body = _JS_STRING_RE.sub(_js, body)
+        # 模板字符串同样要补前缀（`/api/user/${id}` → `/proxy/api/user/${id}`）
+        body = _JS_TPL_RE.sub(_js, body)
+
+        stash.append(head + body + tail)
         return f"\x00S{len(stash) - 1}\x00"
 
     # 2) <style>：url(/static/…)

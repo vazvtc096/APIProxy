@@ -267,6 +267,13 @@ def init_database() -> None:
     core._init_sessions_table()
     core._init_rate_limit_table()
 
+    # 独立支付密码列（正式迁移 0015；此处为运行期幂等兜底）
+    try:
+        from . import pay_password as _paypw
+        _paypw.ensure_columns()
+    except Exception as e:
+        logger.warning(f"pay_password.ensure_columns failed: {e}")
+
     # 安全子系统审计表（上网行为 / 堡垒机 / 审计服务器 / 认证服务器）
     try:
         from .init_db import ensure_subsystem_tables

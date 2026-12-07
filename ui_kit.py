@@ -1049,3 +1049,494 @@ UI_JS = r"""
 })();
 </script>
 """
+
+
+# ============================================================================
+# 挂载点（MOUNT_PATH）运行时兜底
+#
+# mount_path.MountPathMiddleware 在 HTML 文本层给站内绝对路径补前缀，
+# 但它只能改「写死在源码里的字符串字面量」：模板字符串里的拼接、运行时
+# 拼出来的 URL、以及注入脚本自身都绕不过去。这里再补一层运行时常量 +
+# fetch / XHR / 链接 / 表单的统一前缀处理，两层叠加就不会漏。
+#
+# 前缀由 security_middleware 在注入时替换 __APX_MOUNT_PREFIX__。
+# ============================================================================
+
+UI_BASE_JS = r"""
+<script>
+(function () {
+  'use strict';
+  var B = __APX_MOUNT_PREFIX__;
+  window.APX_BASE = B || '';
+
+  function abs(u) {
+    if (!B || typeof u !== 'string' || !u) return u;
+    if (u.charAt(0) !== '/') return u;            // 相对路径 / 绝对 URL 不处理
+    if (u.charAt(1) === '/') return u;            // 协议相对
+    if (u === B || u.indexOf(B + '/') === 0) return u;   // 已有前缀，幂等
+    return B + u;
+  }
+  window.apxUrl = abs;
+  window.apxNav = function (u) { window.location.href = abs(u); };
+
+  // fetch：字符串 URL 与 Request 对象都补前缀
+  try {
+    var of = window.fetch;
+    if (of) {
+      window.fetch = function (input, init) {
+        try {
+          if (typeof input === 'string') input = abs(input);
+          else if (input && typeof Request !== 'undefined' && input instanceof Request) {
+            var nu = abs(input.url);
+            if (nu !== input.url) input = new Request(nu, input);
+          }
+        } catch (e) {}
+        return of.call(this, input, init);
+      };
+    }
+  } catch (e) {}
+
+  // XMLHttpRequest
+  try {
+    var ox = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      try { arguments[1] = abs(url); } catch (e) {}
+      return ox.apply(this, arguments);
+    };
+  } catch (e) {}
+
+  // 链接与表单：捕获阶段改写，不依赖文本替换
+  try {
+    document.addEventListener('click', function (e) {
+      var t = e.target;
+      var a = (t && t.closest) ? t.closest('a[href]') : null;
+      if (!a) return;
+      var h = a.getAttribute('href');
+      var n = abs(h);
+      if (n !== h) a.setAttribute('href', n);
+    }, true);
+    document.addEventListener('submit', function (e) {
+      var f = e.target;
+      if (!f || !f.getAttribute) return;
+      var act = f.getAttribute('action');
+      if (!act) return;
+      var n = abs(act);
+      if (n !== act) f.setAttribute('action', n);
+    }, true);
+  } catch (e) {}
+
+  // 兜底：EventSource / WebSocket 的站内路径同样补前缀
+  try {
+    var OE = window.EventSource;
+    if (OE && B) {
+      window.EventSource = function (u, o) { return new OE(abs(u), o); };
+      window.EventSource.prototype = OE.prototype;
+    }
+  } catch (e) {}
+})();
+</script>
+"""
+
+
+# ============================================================================
+# 敏感操作二次验证（step-up）弹窗
+#
+# 历史上转账 / 红包 / 注销账号只认「登录密码」，于是：
+#   * 登录密码泄露 = 资金口令泄露；
+#   * 启用通行密钥 / 动态验证码的用户在白名单里也派不上用场；
+#   * OIDC 自动建号的用户拿到的是随机密码，根本没法确认。
+#
+# 这里提供全站统一的弹窗：支付密码 / 动态验证码 / 通行密钥 三选一，
+# 页面只需换成 apxStepUpFetch()，遇到 428 自动弹窗并重试一次。
+# ============================================================================
+
+UI_STEPUP_CSS = r"""
+/* ---------- 敏感操作二次验证弹窗 ---------- */
+.apx-su-mask {
+  position: fixed; inset: 0; z-index: 2147483000;
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px; background: rgba(10, 14, 22, .5);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  opacity: 0; transition: opacity .2s var(--apx-ease, ease);
+}
+.apx-su-mask.apx-su-in { opacity: 1; }
+.apx-su-card {
+  width: 100%; max-width: 420px; padding: 24px 24px 20px;
+  background: var(--apx-surface, #fff); color: var(--apx-ink, #151a26);
+  border: 1px solid var(--apx-line, rgba(17,24,39,.085));
+  border-radius: var(--apx-r-lg, 26px);
+  box-shadow: var(--apx-shadow-2, 0 18px 48px rgba(16,24,40,.13));
+  transform: translateY(10px) scale(.985); opacity: 0;
+  transition: transform .22s var(--apx-ease, ease), opacity .22s var(--apx-ease, ease);
+}
+.apx-su-mask.apx-su-in .apx-su-card { transform: none; opacity: 1; }
+.apx-su-head { display: flex; align-items: flex-start; gap: 12px; }
+.apx-su-icon {
+  flex: none; width: 38px; height: 38px; border-radius: 12px;
+  display: grid; place-items: center; color: #fff;
+  background: linear-gradient(135deg, var(--apx-accent, #667eea), var(--apx-accent-2, #764ba2));
+}
+.apx-su-title { font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
+.apx-su-sub { margin-top: 4px; font-size: 13px; line-height: 1.5; color: var(--apx-muted, #8b93a5); }
+.apx-su-tabs { display: flex; gap: 6px; margin: 16px 0 14px; padding: 4px;
+  background: var(--apx-surface-2, #f7f8fc); border-radius: 14px; }
+.apx-su-tab {
+  flex: 1; padding: 8px 6px; border: 0; border-radius: 10px; cursor: pointer;
+  font-size: 12.5px; font-weight: 600; color: var(--apx-ink-2, #4b5563);
+  background: transparent; transition: background .18s, color .18s;
+}
+.apx-su-tab[aria-selected="true"] {
+  background: var(--apx-surface, #fff); color: var(--apx-ink, #151a26);
+  box-shadow: 0 1px 3px rgba(16,24,40,.1);
+}
+.apx-su-pane { display: none; }
+.apx-su-pane.apx-su-active { display: block; }
+.apx-su-input {
+  width: 100%; padding: 12px 14px; font-size: 15px; font-family: inherit;
+  color: var(--apx-ink, #151a26); background: var(--apx-field, #fafbfe);
+  border: 1px solid var(--apx-line-strong, rgba(17,24,39,.14)); border-radius: 12px;
+  letter-spacing: .18em; transition: border-color .18s, box-shadow .18s;
+}
+.apx-su-input:focus { outline: 0; border-color: var(--apx-accent, #667eea);
+  box-shadow: 0 0 0 3px var(--apx-glow, rgba(102,126,234,.16)); }
+.apx-su-hint { margin-top: 8px; font-size: 12px; color: var(--apx-muted, #8b93a5); }
+.apx-su-err { margin-top: 10px; font-size: 12.5px; color: #d64545; min-height: 16px; }
+.apx-su-actions { display: flex; gap: 10px; margin-top: 18px; }
+.apx-su-btn {
+  flex: 1; padding: 11px 14px; border-radius: 12px; border: 1px solid transparent;
+  font-size: 13.5px; font-weight: 600; cursor: pointer;
+  transition: transform .12s, box-shadow .18s, background .18s;
+}
+.apx-su-btn:active { transform: scale(.985); }
+.apx-su-btn-primary { color: #fff;
+  background: linear-gradient(135deg, var(--apx-accent, #667eea), var(--apx-accent-2, #764ba2));
+  box-shadow: 0 8px 20px var(--apx-glow, rgba(102,126,234,.16)); }
+.apx-su-btn-ghost { color: var(--apx-ink-2, #4b5563);
+  background: var(--apx-surface-2, #f7f8fc);
+  border-color: var(--apx-line, rgba(17,24,39,.085)); }
+.apx-su-btn[disabled] { opacity: .6; cursor: not-allowed; }
+.apx-su-pk {
+  width: 100%; padding: 14px; border-radius: 14px; cursor: pointer;
+  border: 1px dashed var(--apx-line-strong, rgba(17,24,39,.14));
+  background: var(--apx-surface-2, #f7f8fc); color: var(--apx-ink, #151a26);
+  font-size: 13.5px; font-weight: 600;
+}
+.apx-su-pk:hover { border-color: var(--apx-accent, #667eea); }
+"""
+
+
+UI_STEPUP_JS = r"""
+<script>
+(function () {
+  'use strict';
+  if (window.__apxStepUpInstalled) return;
+  window.__apxStepUpInstalled = true;
+
+  var T = function (k, fb) {
+    try { return window.apxT ? window.apxT(k, fb) : fb; } catch (e) { return fb; }
+  };
+
+  function b64uToBuf(s) {
+    s = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    var bin = atob(s), buf = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    return buf.buffer;
+  }
+  function bufToB64u(buf) {
+    var bytes = new Uint8Array(buf), bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function pkSupported() {
+    return !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.get);
+  }
+
+  /* 拉取当前账号可用的二次验证因子 */
+  function fetchSignals() {
+    return fetch('/api/user/pay-password', { headers: { 'Accept': 'application/json' } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { return (d && d.signals) ? d.signals : {}; })
+      .catch(function () { return {}; });
+  }
+
+  function el(tag, cls, txt) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (txt != null) n.textContent = txt;
+    return n;
+  }
+
+  function passkeyAssert() {
+    return fetch('/api/user/stepup/passkey/options', { method: 'POST' })
+      .then(function (r) {
+        if (r.status === 404) throw new Error(T('js.passkey_no_cred', '当前账号未绑定通行密钥'));
+        if (!r.ok) throw new Error(T('js.passkey_start_fail', '无法开始通行密钥验证'));
+        return r.json();
+      })
+      .then(function (d) {
+        var o = d.options || {};
+        return navigator.credentials.get({
+          publicKey: {
+            challenge: b64uToBuf(o.challenge),
+            rpId: o.rpId,
+            allowCredentials: (o.allowCredentials || []).map(function (c) {
+              return { id: b64uToBuf(c.id), type: c.type || 'public-key',
+                       transports: c.transports || [] };
+            }),
+            timeout: o.timeout || 60000,
+            userVerification: o.userVerification || 'required'
+          }
+        });
+      })
+      .then(function (cred) {
+        var r = cred.response;
+        return {
+          id: cred.id, rawId: bufToB64u(cred.rawId), type: cred.type,
+          response: {
+            clientDataJSON: bufToB64u(r.clientDataJSON),
+            authenticatorData: bufToB64u(r.authenticatorData),
+            signature: bufToB64u(r.signature),
+            userHandle: r.userHandle ? bufToB64u(r.userHandle) : null
+          }
+        };
+      });
+  }
+
+  /**
+   * 弹出二次验证窗口。返回 Promise：
+   *   成功 -> {pay_password} | {totp_code} | {passkey}
+   *   取消 / 未设置 -> null
+   */
+  window.apxStepUp = function (opts) {
+    opts = opts || {};
+    return new Promise(function (resolve) {
+      var goSetup = function () {
+        resolve(null);
+        try { window.location.href = '/settings#pay-password'; } catch (e) {}
+      };
+
+      var build = function (signals) {
+        if (!signals.has_pay_password && !signals.can_totp && !signals.can_passkey) {
+          var m0 = el('div', 'apx-su-mask');
+          var c0 = el('div', 'apx-su-card');
+          var h0 = el('div', 'apx-su-head');
+          var i0 = el('div', 'apx-su-icon');
+          i0.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+          var t0 = el('div', '');
+          t0.appendChild(el('div', 'apx-su-title', T('js.su_need_setup_title', '需要先设置支付密码')));
+          t0.appendChild(el('div', 'apx-su-sub', T('js.su_need_setup_sub',
+            '支付密码是独立于登录密码的资金口令，用于转账、发红包、注销账号等敏感操作。')));
+          h0.appendChild(i0); h0.appendChild(t0);
+          c0.appendChild(h0);
+          var act0 = el('div', 'apx-su-actions');
+          var b0 = el('button', 'apx-su-btn apx-su-btn-primary', T('js.su_go_setup', '去设置'));
+          b0.addEventListener('click', goSetup);
+          var b1 = el('button', 'apx-su-btn apx-su-btn-ghost', T('js.su_cancel', '取消'));
+          b1.addEventListener('click', function () { close(); resolve(null); });
+          act0.appendChild(b1); act0.appendChild(b0);
+          c0.appendChild(act0);
+          m0.appendChild(c0);
+          document.body.appendChild(m0);
+          requestAnimationFrame(function () { m0.classList.add('apx-su-in'); });
+          return;
+        }
+
+        var tabs = [];
+        if (signals.has_pay_password) tabs.push('pay');
+        if (signals.can_totp) tabs.push('totp');
+        if (signals.can_passkey && pkSupported()) tabs.push('pk');
+        if (!tabs.length) tabs.push('pay');
+
+        var mask = el('div', 'apx-su-mask');
+        var card = el('div', 'apx-su-card');
+
+        var head = el('div', 'apx-su-head');
+        var icon = el('div', 'apx-su-icon');
+        icon.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 4v5c0 4.4-2.9 8.3-7 9-4.1-.7-7-4.6-7-9V7z"/><path d="M9 12l2 2 4-4"/></svg>';
+        var headText = el('div', '');
+        headText.appendChild(el('div', 'apx-su-title', opts.title || T('js.su_title', '确认操作')));
+        headText.appendChild(el('div', 'apx-su-sub', opts.message || T('js.su_sub_default',
+          '这一步用于确认是本人操作，请选择一种方式完成验证。')));
+        head.appendChild(icon); head.appendChild(headText);
+        card.appendChild(head);
+
+        var tabBar = null;
+        if (tabs.length > 1) {
+          tabBar = el('div', 'apx-su-tabs');
+          tabBar.setAttribute('role', 'tablist');
+        }
+
+        var panes = {};
+        var err = el('div', 'apx-su-err');
+
+        function makePayPane() {
+          var p = el('div', 'apx-su-pane');
+          var inp = el('input', 'apx-su-input');
+          inp.type = 'password';
+          inp.autocomplete = 'off';
+          inp.placeholder = T('js.su_pay_ph', '请输入支付密码');
+          inp.maxLength = 64;
+          p.appendChild(inp);
+          p.appendChild(el('div', 'apx-su-hint',
+            T('js.su_pay_hint', '支付密码与登录密码相互独立；输错 5 次将锁定 5 分钟。')));
+          return { node: p, submit: function () {
+            var v = inp.value;
+            if (!v) { err.textContent = T('js.su_need_pay', '请输入支付密码'); return; }
+            done({ pay_password: v });
+          }, focus: function () { setTimeout(function () { inp.focus(); }, 30); } };
+        }
+
+        function makeTotpPane() {
+          var p = el('div', 'apx-su-pane');
+          var inp = el('input', 'apx-su-input');
+          inp.type = 'text';
+          inp.inputMode = 'numeric';
+          inp.autocomplete = 'one-time-code';
+          inp.placeholder = T('js.su_totp_ph', '动态验证码或恢复码');
+          inp.maxLength = 16;
+          p.appendChild(inp);
+          p.appendChild(el('div', 'apx-su-hint',
+            T('js.su_totp_hint', '打开身份验证器 App，输入当前 6 位动态码，或使用一次性恢复码。')));
+          return { node: p, submit: function () {
+            var v = inp.value.trim();
+            if (!v) { err.textContent = T('js.su_need_totp', '请输入动态验证码'); return; }
+            done({ totp_code: v });
+          }, focus: function () { setTimeout(function () { inp.focus(); }, 30); } };
+        }
+
+        function makePkPane() {
+          var p = el('div', 'apx-su-pane');
+          var btn = el('button', 'apx-su-pk', T('js.su_use_passkey', '使用通行密钥验证'));
+          var hint = el('div', 'apx-su-hint', T('js.su_pk_hint',
+            '将弹出系统验证框（指纹 / 人脸 / PIN），无需输入任何口令。'));
+          btn.addEventListener('click', function () {
+            err.textContent = '';
+            btn.disabled = true;
+            passkeyAssert().then(function (assertion) {
+              done({ passkey: assertion });
+            }).catch(function (e) {
+              btn.disabled = false;
+              err.textContent = (e && e.name === 'NotAllowedError')
+                ? T('js.su_pk_cancelled', '已取消或验证超时') : ((e && e.message) || T('js.su_pk_fail', '通行密钥验证失败'));
+            });
+          });
+          p.appendChild(btn);
+          p.appendChild(hint);
+          return { node: p, submit: function () { btn.click(); }, focus: function () {} };
+        }
+
+        var makers = {
+          pay: { label: T('js.su_tab_pay', '支付密码'), make: makePayPane },
+          totp: { label: T('js.su_tab_totp', '动态码'), make: makeTotpPane },
+          pk: { label: T('js.su_tab_pk', '通行密钥'), make: makePkPane }
+        };
+        var current = null;
+
+        function select(key) {
+          current = key;
+          Object.keys(panes).forEach(function (k) {
+            panes[k].node.classList.toggle('apx-su-active', k === key);
+          });
+          Array.prototype.forEach.call(tabBar ? tabBar.children : [], function (b) {
+            b.setAttribute('aria-selected', b.dataset.k === key ? 'true' : 'false');
+          });
+          err.textContent = '';
+          if (panes[key] && panes[key].focus) panes[key].focus();
+        }
+
+        tabs.forEach(function (k) {
+          if (!makers[k]) return;
+          var pane = makers[k].make();
+          panes[k] = pane;
+          card.appendChild(pane.node);
+          if (tabBar) {
+            var tb = el('button', 'apx-su-tab', makers[k].label);
+            tb.type = 'button';
+            tb.dataset.k = k;
+            tb.setAttribute('role', 'tab');
+            tb.addEventListener('click', function () { select(k); });
+            tabBar.appendChild(tb);
+          }
+        });
+        if (tabBar) card.insertBefore(tabBar, card.children[1]);
+        card.appendChild(err);
+
+        var actions = el('div', 'apx-su-actions');
+        var cancel = el('button', 'apx-su-btn apx-su-btn-ghost', T('js.su_cancel', '取消'));
+        cancel.type = 'button';
+        cancel.addEventListener('click', function () { close(); resolve(null); });
+        var submit = el('button', 'apx-su-btn apx-su-btn-primary', T('js.su_confirm', '确认'));
+        submit.type = 'button';
+        submit.addEventListener('click', function () {
+          err.textContent = '';
+          if (panes[current]) panes[current].submit();
+        });
+        actions.appendChild(cancel); actions.appendChild(submit);
+        card.appendChild(actions);
+
+        mask.appendChild(card);
+        document.body.appendChild(mask);
+        mask.addEventListener('click', function (e) {
+          if (e.target === mask) { close(); resolve(null); }
+        });
+
+        function onKey(e) {
+          if (e.key === 'Escape') { close(); resolve(null); }
+          else if (e.key === 'Enter' && current && current !== 'pk') { e.preventDefault(); submit.click(); }
+        }
+        document.addEventListener('keydown', onKey);
+
+        function close() {
+          document.removeEventListener('keydown', onKey);
+          mask.classList.remove('apx-su-in');
+          setTimeout(function () { try { mask.remove(); } catch (e) {} }, 220);
+        }
+
+        function done(payload) {
+          close();
+          resolve(payload);
+        }
+
+        requestAnimationFrame(function () { mask.classList.add('apx-su-in'); });
+        select(tabs[0]);
+      };
+
+      // 提前拉一次因子状态；失败则按「未设置」处理，弹窗里会给出去设置的入口
+      fetchSignals().then(build).catch(function () { build({}); });
+    });
+  };
+
+  /**
+   * 敏感操作 POST 封装：正常返回原 Response；
+   * 收到 428（需要二次验证）时弹窗，用户完成后再提交一次。
+   */
+  window.apxStepUpFetch = function (url, body, opts) {
+    body = body || {};
+    var post = function (extra) {
+      var payload = {};
+      Object.keys(body).forEach(function (k) { payload[k] = body[k]; });
+      Object.keys(extra || {}).forEach(function (k) { payload[k] = extra[k]; });
+      return fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    };
+    return post(null).then(function (r) {
+      if (r.status !== 428) return r;
+      return r.clone().json().catch(function () { return {}; }).then(function (d) {
+        return window.apxStepUp({
+          title: (opts && opts.title) || undefined,
+          message: d.message || (opts && opts.message) || undefined,
+          signals: d.signals || {}
+        }).then(function (extra) {
+          if (!extra) return r;
+          return post(extra);
+        });
+      });
+    });
+  };
+})();
+</script>
+"""

@@ -355,7 +355,8 @@ def _web_task_owner():
 async def async_tasks_page():
     """异步任务台：查看自己提交的长任务状态与产物。"""
     if not _web_task_owner():
-        return redirect('/login')
+        from ..web_urls import login_redirect_url
+        return redirect(login_redirect_url(request))
     return await render_template('tasks.html', user_name=_web_task_owner())
 
 

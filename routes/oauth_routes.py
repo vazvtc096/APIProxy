@@ -11,6 +11,9 @@ from .. import configs
 from ..constants import CHAR_PRICE_LOOKUP, UNEXCEPT_CHAR, MONEY_PER_MILLION_TOKENS, UNEXCEPT_MODEL, MAX_OVERDRAFT
 from ..cloudflare import get_client_ip as _cf_get_client_ip
 from .. import waf as _waf
+from ..web_urls import (safe_next as _safe_next, current_path_with_query,
+                        login_redirect_url)
+from urllib.parse import quote
 # OAUTH_API_RESOURCES 里的处理器需要在本模块 globals 中可见（末尾按名字分发）。
 # 早期只写了 `from ..core import *`，而 core.__all__ 并不导出这些业务函数，
 # 于是 globals()[handler_name] 直接 KeyError → 统一 500。此处显式引入。
@@ -199,26 +202,16 @@ async def oauth_authorize():
     if oauth.unknown_scopes(scope):
         return _oauth_redirect_error(redirect_uri, 'invalid_scope', state)
 
-    # 尚未登录：展示登录表单
+    # 尚未登录：统一跳到登录页，并带上本授权页的完整参数。
+    #
+    # 历史实现是内嵌一个只认「用户名 + 密码」的登录表单，导致：
+    #   - 启用了通行密钥 / 动态验证码的用户在这里根本没法登录；
+    #   - OIDC 外部登录用户（本地密码是随机的）在这里被彻底挡住；
+    #   - 从 /login 用 OIDC 登录后又被硬编码送回 /dashboard，授权流程断掉。
+    # 现在一律走统一登录页，登录成功后由 next 回到本页继续授权。
     if 'user' not in session:
-        if request.method == 'POST' and username and password:
-            users = await async_db_query("SELECT * FROM users WHERE user_name = ?", (username,))
-            if users and verify_password(password, users[0]['user_password']):
-                session['user'] = username
-                # 登录成功，落到下方授权确认环节
-            else:
-                return await render_template('oauth_login.html', error='用户名或密码错误',
-                                             client=client,
-                                             client_id=client_id, redirect_uri=redirect_uri,
-                                             response_type=response_type, scope=scope, state=state,
-                                             code_challenge=code_challenge, code_challenge_method=code_challenge_method)
-        else:
-            return await render_template('oauth_login.html', error='',
-                                         client=client,
-                                         client_id=client_id, redirect_uri=redirect_uri, response_type=response_type,
-                                         scope=scope, state=state, code_challenge=code_challenge,
-                                         code_challenge_method=code_challenge_method)
-        # 登录成功，继续向下进入授权确认
+        _nxt = _safe_next(current_path_with_query(request), '')
+        return redirect(f'/login?next={quote(_nxt, safe="/?=&")}')
 
     # 已登录（或刚登录成功）：先确定身份
     urows = await async_db_query("SELECT uid, user_name FROM users WHERE user_name = ?", (session['user'],))
@@ -422,7 +415,10 @@ async def oauth_device():
     if request.method == 'GET':
         user_code = request.args.get('user_code', '')
         if 'user' not in session:
-            return await render_template('oauth_device.html', logged_in=False, user_code=user_code, error='')
+            # 与授权页一致：走统一登录页（支持密码 / 通行密钥 / 动态码 / OIDC），
+            # 登录后由 next 回到本页继续输入设备码。
+            _nxt = _safe_next(current_path_with_query(request), '')
+            return redirect(f'/login?next={quote(_nxt, safe="/?=&")}')
         return await render_template('oauth_device.html', logged_in=True, user_code=user_code, error='', user_name=session['user'])
 
     form = await request.form
@@ -432,14 +428,8 @@ async def oauth_device():
     password = form.get('password', '')
 
     if 'user' not in session:
-        if username and password:
-            users = await async_db_query("SELECT * FROM users WHERE user_name = ?", (username,))
-            if users and verify_password(password, users[0]['user_password']):
-                session['user'] = username
-            else:
-                return await render_template('oauth_device.html', logged_in=False, user_code=user_code, error='用户名或密码错误')
-        else:
-            return await render_template('oauth_device.html', logged_in=False, user_code=user_code, error='')
+        _nxt = _safe_next(current_path_with_query(request), '')
+        return redirect(f'/login?next={quote(_nxt, safe="/?=&")}')
 
     if decision == 'allow' and user_code:
         ok = await oauth.approve_device_code(async_db_query, user_code, '', session['user'])
@@ -663,7 +653,7 @@ async def _owned_client_or_error(client_id):
 async def oauth_apps_page():
     """开发者控制台：我的应用 + 我授权过的应用。"""
     if 'user' not in session:
-        return redirect('/login')
+        return redirect(login_redirect_url(request))
     return await render_template(
         'oauth_apps.html',
         user_name=session['user'],

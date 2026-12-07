@@ -205,8 +205,10 @@ def test_format_from_unit():
     assert email_utils._format_from("u@example.com", "u@example.com") == "u@example.com"
     assert (email_utils._format_from("APIProxy <other@x.com>", "u@example.com")
             == "APIProxy <u@example.com>")
-    # 无登录账号时不瞎补，原样返回
-    assert email_utils._format_from("APIProxy", "") == "APIProxy"
+    # 无登录账号（本机 / 内网免认证中继）：From 头仍需合法 mailbox，
+    # 否则收件方按「信头 from 字段」退信
+    assert email_utils._format_from("APIProxy", "") == "APIProxy <no-reply@localhost>"
+    assert email_utils._format_from("a@b.com", "") == "a@b.com"
 
 
 # --------------------------------------------------------------------------

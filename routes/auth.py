@@ -16,6 +16,9 @@ from .. import ja3_threat as _ja3threat
 from ..constants import CHAR_PRICE_LOOKUP, UNEXCEPT_CHAR, MONEY_PER_MILLION_TOKENS, UNEXCEPT_MODEL, MAX_OVERDRAFT
 from ..cloudflare import get_client_ip as _cf_get_client_ip
 from .. import waf as _waf
+from .. import pay_password as _pay_password
+from ..web_urls import safe_next as _safe_next
+from .. import registration_guard as _reg_guard
 
 auth_bp = Blueprint('auth', __name__)
 
@@ -34,6 +37,16 @@ async def register():
     captcha_token = data.get('captcha_token', '').strip()
     captcha_x = data.get('captcha_x')
 
+    # 反机器人第一道：蜜罐字段。真人看不到这些输入框，有值必是脚本。
+    # 返回泛化错误，不提示「你被识别成机器人」。
+    if _reg_guard.honeypot_hit(data):
+        logging.warning(f"[security] register honeypot hit from {_get_client_ip()}: {owner!r}")
+        return jsonify({'error': 'Registration failed, please refresh and try again'}), 400
+
+    # 反机器人第二道：保留用户名，避免仿冒官方账号
+    if not _reg_guard.username_allowed(owner):
+        return jsonify({'error': 'This username is unavailable, please choose another'}), 400
+
     # 输入验证
     if not owner or not password:
         return jsonify({'error': 'Username and password required'}), 400
@@ -51,6 +64,18 @@ async def register():
     if not any(c.isdigit() for c in password):
         return jsonify({"error": "Password must contain at least one digit"}), 400
     
+    # 反机器人第三道：Cloudflare Turnstile（配置了 key 才启用）
+    # 这是「是不是人」的主判定；未配置时完全不影响下面的滑块 / 邮箱验证码流程。
+    from .. import turnstile as _turnstile
+    if _turnstile.is_enabled():
+        _ts_token = str(data.get('cf_turnstile_response') or data.get('turnstile_token') or '').strip()
+        _ts_ok, _ts_err = await _turnstile.verify(_ts_token, _get_client_ip())
+        if not _ts_ok:
+            logging.warning(f"[security] turnstile rejected register from {_get_client_ip()}: "
+                            f"{_ts_err} (user={owner!r})")
+            return jsonify({'error': '人机验证未通过，请刷新页面后重试',
+                            'turnstile_failed': True}), 400
+
     # 验证方式分支：SMTP 已配置走邮箱验证码，未配置走滑块验证码（WebUI 热改实时生效）
     if configs.smtp_configured():
         # 邮箱验证（如果提供了邮箱则必须验证）
@@ -78,17 +103,18 @@ async def register():
             if existing_email:
                 return jsonify({'error': 'Email already registered'}), 400
     else:
-        # 滑块验证码兜底（无 SMTP 时无法发邮件，用滑块阻止自动化注册）
-        if not captcha_token:
-            return jsonify({'error': '请完成滑块验证'}), 400
-        try:
-            from ..captcha import verify_slider_captcha
-            ok, msg = verify_slider_captcha(captcha_token, captcha_x)
-            if not ok:
-                return jsonify({'error': msg}), 400
-        except Exception as e:
-            logging.error(f"Slider captcha verify error: {e}")
-            return jsonify({'error': '验证失败，请刷新后重试'}), 400
+        # 无 SMTP 时的兜底：Turnstile 已启用就不必再过滑块（人机判定已由 CF 完成）
+        if not _turnstile.is_enabled():
+            if not captcha_token:
+                return jsonify({'error': '请完成滑块验证'}), 400
+            try:
+                from ..captcha import verify_slider_captcha
+                ok, msg = verify_slider_captcha(captcha_token, captcha_x)
+                if not ok:
+                    return jsonify({'error': msg}), 400
+            except Exception as e:
+                logging.error(f"Slider captcha verify error: {e}")
+                return jsonify({'error': '验证失败，请刷新后重试'}), 400
         # 未配置 SMTP 时不存储未经验证的邮箱，避免邮箱被冒用
         email = ''
 
@@ -96,6 +122,12 @@ async def register():
     existing = await async_db_query("SELECT user_name FROM users WHERE user_name = ?", (owner,))
     if existing:
         return jsonify({'error': 'This username is unavailable, please choose another'}), 400
+
+    # 反机器人第四道：单 IP 注册配额（默认 24h 内 5 个），挡住「换账号接着刷」
+    _reg_ip = _get_client_ip()
+    if not _reg_guard.register_ip_ok(_reg_ip):
+        logging.warning(f"[security] register quota exceeded for ip {_reg_ip}")
+        return jsonify({'error': 'Too many registrations from this network, please try again later'}), 429
 
     # 生成密码哈希和 UID（0~15 为系统虚拟用户保留池，防御式避让）
     password_hash = hash_password(password)
@@ -106,12 +138,14 @@ async def register():
 
     if email:
         await async_db_query(
-            "INSERT INTO users (user_name, user_password, balence, uid, email) VALUES (?, ?, 0, ?, ?)",
+            "INSERT INTO users (user_name, user_password, balence, uid, email, password_set) "
+            "VALUES (?, ?, 0, ?, ?, 1)",
             (owner, password_hash, uid, email)
         )
     else:
         await async_db_query(
-            "INSERT INTO users (user_name, user_password, balence, uid) VALUES (?, ?, 0, ?)",
+            "INSERT INTO users (user_name, user_password, balence, uid, password_set) "
+            "VALUES (?, ?, 0, ?, 1)",
             (owner, password_hash, uid)
         )
 
@@ -123,6 +157,9 @@ async def register():
 
     # 触发注册事件（钩子引擎）
     await fire_event('USER_REGISTER', trigger_user=uid, client_ip=_get_client_ip())
+
+    # 记注册配额（成功才计，失败的尝试不算）
+    _reg_guard.note_registration(_reg_ip)
 
     return jsonify({'message': 'User registered successfully', 'uid': uid}), 201
 
@@ -468,11 +505,17 @@ async def _finalize_login(user, owner, client_ip, user_agent, ja3_hash):
     # 触发登录事件（钩子引擎）。注意：login_count 已在上面 +1，钩子里读到的是本次登录后的值
     await fire_event('USER_LOGIN', trigger_user=user.get('uid', ''), client_ip=client_ip)
 
-    return jsonify({
+    # 登录成功后回到用户原本要去的页面。next 只从**服务端会话**取，
+    # 不接受客户端在 POST body 里临时塞的地址，避免开放重定向。
+    _nxt = _safe_next(session.pop('post_login_next', ''), '')
+    _resp = {
         'message': 'Logged in',
         'is_admin': bool(user.get('is_admin', 0)),
         'must_change_password': must_change,
-    }), 200
+    }
+    if _nxt:
+        _resp['redirect'] = _nxt
+    return jsonify(_resp), 200
 
 
 
@@ -657,13 +700,19 @@ async def password_reset_confirm():
     except ImportError:
         return jsonify({'error': 'Email service not configured'}), 500
     
-    # 更新密码
+    # 更新密码（password_set=1：从此这个密码是用户自己知道的）
     new_password_hash = hash_password(new_password)
-    await async_db_query(
-        "UPDATE users SET user_password = ? WHERE user_name = ?",
-        (new_password_hash, username)
-    )
-    
+    try:
+        await async_db_query(
+            "UPDATE users SET user_password = ?, password_set = 1 WHERE user_name = ?",
+            (new_password_hash, username)
+        )
+    except Exception:
+        await async_db_query(
+            "UPDATE users SET user_password = ? WHERE user_name = ?",
+            (new_password_hash, username)
+        )
+
     logging.info(f"Password reset successful: user {username}")
     return jsonify({'message': 'Password reset successfully'}), 200
 
@@ -695,9 +744,11 @@ async def change_password():
     data = await request.get_json() or {}
     old_password = data.get('old_password', '')
     new_password = data.get('new_password', '')
-    
-    if not old_password or not new_password:
-        return jsonify({'error': 'Old password and new password required'}), 400
+
+    # 旧密码是否必填取决于账号有没有本地登录密码（OIDC 自动建号没有），
+    # 具体判断放到查到用户之后；这里只要求新密码。
+    if not new_password:
+        return jsonify({'error': 'New password required'}), 400
     
     # 新密码长度检查
     if len(new_password) < MIN_PASSWORD_LENGTH:
@@ -713,17 +764,43 @@ async def change_password():
     user = await async_db_query("SELECT * FROM users WHERE user_name = ?", (username,))
     if not user:
         return jsonify({'error': 'User not found'}), 404
+
+    # 新登录密码不得与支付密码相同（两者必须互相独立）
+    if await asyncio.to_thread(_pay_password.matches_pay_password, username, new_password):
+        return jsonify({'error': '新登录密码不能与支付密码相同，请另设一个独立口令'}), 400
+
+    stored_login = (user[0].get('user_password') or '').strip()
+    # 只有「用户自己知道的密码」才需要验证旧密码；OIDC 自动建号的随机占位密码不算
+    if await asyncio.to_thread(_pay_password.has_local_login_password, username):
+        if not verify_password(old_password or '', stored_login):
+            return jsonify({'error': 'Old password incorrect'}), 400
+    else:
+        # 外部登录（OIDC）自动建号的账号：本地登录密码是随机占位值，用户并不知道。
+        # 会话已经通过 OIDC 认证，这里允许直接补设一个真正的登录密码；
+        # 若用户还提供了动态验证码 / 通行密钥，则额外再确认一次（更安全）。
+        _code = str(data.get('totp_code') or data.get('code') or '').strip()
+        _assertion = data.get('passkey') if isinstance(data.get('passkey'), dict) else None
+        if _code and not await asyncio.to_thread(
+                _pay_password.verify_second_factor, username, _code):
+            return jsonify({'error': '动态验证码不正确'}), 400
+        if _assertion and not await _pay_password.verify_stepup_assertion(_assertion, username):
+            return jsonify({'error': '通行密钥验证失败'}), 400
+        logging.info(f"login password set for OIDC account {username} "
+                     f"(totp={bool(_code)}, passkey={bool(_assertion)})")
     
-    # 验证旧密码
-    if not verify_password(old_password, user[0]['user_password']):
-        return jsonify({'error': 'Old password incorrect'}), 400
-    
-    # 更新密码
+    # 更新密码（password_set=1：从此这个密码是用户自己知道的）
     new_password_hash = hash_password(new_password)
-    await async_db_query(
-        "UPDATE users SET user_password = ? WHERE user_name = ?",
-        (new_password_hash, username)
-    )
+    try:
+        await async_db_query(
+            "UPDATE users SET user_password = ?, password_set = 1 WHERE user_name = ?",
+            (new_password_hash, username)
+        )
+    except Exception:
+        # 旧库尚未补列时退回原语句，不阻断改密
+        await async_db_query(
+            "UPDATE users SET user_password = ? WHERE user_name = ?",
+            (new_password_hash, username)
+        )
 
     # ③ 清除强制改密标记
     try:
@@ -742,10 +819,13 @@ async def change_password():
 
 @auth_bp.route('/login')
 async def login_page():
-    """登录页面"""
+    """登录页面。支持 ?next= 站内回跳（如 OAuth 授权被打断时）。"""
+    _nxt = _safe_next(request.args.get('next', ''), '')
     if 'user' in session:
-        return redirect(url_for('dashboard'))
-    return await render_template('login.html')
+        return redirect(_nxt or url_for('dashboard'))
+    if _nxt:
+        session['post_login_next'] = _nxt
+    return await render_template('login.html', next_url=_nxt)
 
 
 
@@ -754,7 +834,14 @@ async def register_page():
     """注册页面"""
     if 'user' in session:
         return redirect(url_for('dashboard'))
-    return await render_template('register.html')
+    _ts_key = ''
+    try:
+        from .. import turnstile as _ts
+        if _ts.is_enabled():
+            _ts_key = _ts.site_key()
+    except Exception:
+        _ts_key = ''
+    return await render_template('register.html', turnstile_site_key=_ts_key)
 
 
 _ALLOWED_SECTIONS = {'overview', 'apikeys', 'usage', 'recharge', 'admin', 'users', 'stats', 'model-prices', 'models', 'upstreams'}

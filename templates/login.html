@@ -444,9 +444,19 @@
             return { response, data: await response.json() };
         }
 
-        function onLoginSuccess() {
+        // 登录成功后的落点由服务端决定（data.redirect），默认工作台。
+        // next 只经服务端会话传递，前端不拼地址。
+        const NEXT_URL = {{ (next_url or '')|tojson }};
+        function loginTarget(data) {
+            if (data && data.redirect) return data.redirect;
+            if (NEXT_URL) return NEXT_URL;
+            return '/dashboard';
+        }
+
+        function onLoginSuccess(data) {
             showSuccess(apxT('js.login_success'));
-            setTimeout(() => { window.location.href = '/dashboard'; }, 1000);
+            const target = loginTarget(data);
+            setTimeout(() => { window.location.href = target; }, 1000);
         }
 
         let pendingLogin = null;
@@ -471,7 +481,7 @@
                 const { response, data } = await postLogin({ username, password });
 
                 if (response.ok) {
-                    onLoginSuccess();
+                    onLoginSuccess(data);
                 } else if (data.passkey_required && data.options && pkSupported()) {
                     // 密码已通过，要求通行密钥作为第二因素
                     showError(apxT('js.passkey_window'));
@@ -482,7 +492,7 @@
                     }
                     const again = await postLogin({ username, password, passkey: assertion });
                     if (again.response.ok) {
-                        onLoginSuccess();
+                        onLoginSuccess(again.data);
                     } else {
                         showError(again.data.error || apxT('js.passkey_verify_fail'));
                     }
@@ -516,7 +526,7 @@
                     code: code
                 });
                 if (response.ok) {
-                    onLoginSuccess();
+                    onLoginSuccess(data);
                 } else {
                     showError(data.error || apxT('js.verify_fail'));
                 }
@@ -556,7 +566,8 @@
                 const data = await res.json();
                 if (res.ok) {
                     showSuccess(apxT('js.login_success'));
-                    setTimeout(() => { window.location.href = '/dashboard'; }, 800);
+                    const target = loginTarget(data);
+                    setTimeout(() => { window.location.href = target; }, 800);
                 } else {
                     showError(data.error || apxT('js.passkey_login_fail'));
                 }
@@ -572,7 +583,7 @@
             try {
                 const response = await fetch('/userinfo');
                 if (response.ok) {
-                    window.location.href = '/dashboard';
+                    window.location.href = NEXT_URL || '/dashboard';
                 }
             } catch (e) {
                 // 未登录，继续显示登录页

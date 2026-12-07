@@ -41,7 +41,16 @@ def _format_from(raw: str, smtp_user: str) -> str:
     raw = (raw or '').strip()
     user = (smtp_user or '').strip()
     if not user:
-        return raw  # 无登录账号无从补全，原样交给 SMTP 报错，不瞎猜
+        # 无登录账号（本机 / 内网免认证中继）：From 头仍需合法 mailbox，
+        # 否则收件方按「信头 from 字段」退信。优先用 SMTP_FROM 里的地址，
+        # 其次兜底 no-reply@localhost。
+        if '<' in raw and '>' in raw:
+            addr = raw.split('<', 1)[1].split('>', 1)[0].strip()
+            display = raw.split('<', 1)[0].strip().strip('"')
+            return formataddr((display, addr or 'no-reply@localhost')) if addr else raw
+        if '@' in raw:
+            return raw
+        return formataddr((raw or 'APIProxy', 'no-reply@localhost'))
 
     display = ''
     addr = ''
@@ -62,6 +71,14 @@ def _format_from(raw: str, smtp_user: str) -> str:
     return formataddr((display, user)) if display else user
 
 TOKEN_SECRET = configs.TOKEN_SECRET
+
+
+def _extract_addr(header_value) -> str:
+    """从 From 头（'名 <a@b>' 或 'a@b'）取出纯地址，供信封发件人使用。"""
+    raw = str(header_value or '').strip()
+    if '<' in raw and '>' in raw:
+        return raw.split('<', 1)[1].split('>', 1)[0].strip()
+    return raw
 
 
 class MailDeliveryError(Exception):
@@ -119,13 +136,23 @@ def _send_mail(email: str, subject: str, body: str) -> None:
             if client.has_extn('starttls'):
                 client.starttls()
                 client.ehlo()
+        # 免认证中继（127.0.0.1:25、内网 postfix）没有账号密码，
+        # 旧实现无条件 login() 会抛 SMTPNotSupportedError/AuthenticationError。
+        _need_auth = True
         try:
-            client.login(smtp_user, smtp_pass)
-        except smtplib.SMTPAuthenticationError as e:
-            raise MailDeliveryError('auth', _MAIL_USER_MESSAGES['auth'], e) from e
+            _need_auth = bool(configs.smtp_requires_auth())
+        except Exception:
+            _need_auth = bool(smtp_user and smtp_pass)
+        if _need_auth and smtp_user:
+            try:
+                client.login(smtp_user, smtp_pass)
+            except smtplib.SMTPAuthenticationError as e:
+                raise MailDeliveryError('auth', _MAIL_USER_MESSAGES['auth'], e) from e
 
+        # 信封 From：有账号用账号，否则用 From 头里的地址（免认证中继常见）
+        _envelope_from = smtp_user or _extract_addr(msg['From']) or 'no-reply@localhost'
         try:
-            client.sendmail(smtp_user, [email], msg.as_string())
+            client.sendmail(_envelope_from, [email], msg.as_string())
         except smtplib.SMTPRecipientsRefused as e:
             raise MailDeliveryError('recipient', _MAIL_USER_MESSAGES['recipient'], e) from e
         except smtplib.SMTPServerDisconnected as e:

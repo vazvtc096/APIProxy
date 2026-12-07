@@ -44,15 +44,38 @@ def test_ui_js_is_wellformed():
 
 
 def test_middleware_wires_ui_kit():
-    """防止以后有人把注入点删掉：三处接线缺一不可。"""
+    """防止以后有人把注入点删掉：接线缺一不可。"""
     from APIProxy.middleware import security_middleware as sm
     src = Path(sm.__file__).read_text(encoding="utf-8")
-    assert "from ..ui_kit import UI_CSS, UI_DARK_CSS, UI_JS" in src
+    assert "from ..ui_kit import" in src and "UI_CSS" in src
+    assert "UI_STEPUP_CSS" in src, "二次验证弹窗样式未接线"
+    assert "UI_STEPUP_JS" in src, "二次验证弹窗脚本未接线"
+    assert "UI_BASE_JS" in src, "挂载点运行时前缀未接线"
     assert "+ UI_DARK_CSS" in src, "暗色组件覆盖须并入 adoptedStyleSheets"
     assert "+ UI_JS" in src
     assert "head_end" in src and "ui_style" in src
     # bootstrap 必须在拼接后的 _THEME_DARK_CSS 上做 json.dumps
     assert src.index("+ UI_DARK_CSS") < src.index("json.dumps(_THEME_DARK_CSS)")
+
+
+def test_step_up_ui_asset_contents():
+    """弹窗脚本必须暴露页面要用的两个入口，且不出现裸 </script> 破坏注入。"""
+    from APIProxy import ui_kit
+    js = ui_kit.UI_STEPUP_JS
+    assert "window.apxStepUp" in js
+    assert "window.apxStepUpFetch" in js
+    assert js.count("</script>") == 1
+    # 三因子入口齐备
+    for token in ("pay_password", "totp_code", "passkey"):
+        assert token in js
+
+
+def test_mount_prefix_injected():
+    """挂载点前缀必须以可替换占位符形式进入 UI_BASE_JS。"""
+    from APIProxy import ui_kit
+    from APIProxy.middleware import security_middleware as sm
+    assert "__APX_MOUNT_PREFIX__" in ui_kit.UI_BASE_JS
+    assert "_mount_prefix_js" in Path(sm.__file__).read_text(encoding="utf-8")
 
 
 def test_injection_order_and_nonce():

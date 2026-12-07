@@ -503,8 +503,9 @@
                 <div id="passwordAlert" class="alert"></div>
                 <form id="changePasswordForm">
                     <div class="form-group">
-                        <label class="form-label">当前密码</label>
+                        <label class="form-label" id="oldPasswordLabel">当前密码</label>
                         <input type="password" class="form-input" id="oldPassword" placeholder="请输入当前密码" required>
+                        <div class="form-hint" id="oldPasswordHint"></div>
                     </div>
                     <div class="form-row">
                         <div class="form-group">
@@ -520,6 +521,45 @@
                     <button type="submit" class="btn-primary" id="changePasswordBtn">
                         <span id="changePasswordBtnText">修改密码</span>
                     </button>
+                </form>
+            </div>
+
+            <!-- 支付密码（独立于登录密码） -->
+            <div class="card" id="pay-password">
+                <div class="card-header">
+                    <div class="card-icon">
+                        <i class="bi bi-shield-lock"></i>
+                    </div>
+                    <h2 class="card-title">支付密码</h2>
+                </div>
+                <p class="form-hint" style="margin-bottom:12px;">
+                    支付密码是独立于登录密码的资金口令，用于转账、发红包、注销账号等敏感操作。两者不能相同；修改登录密码不会影响支付密码。
+                </p>
+                <div class="form-hint" id="payPwState" style="margin-bottom:12px;">检查中…</div>
+                <div id="payPwAlert" class="alert"></div>
+                <form id="payPwForm">
+                    <div class="form-group" id="payPwOldGroup">
+                        <label class="form-label" id="payPwOldLabel">当前支付密码</label>
+                        <input type="password" class="form-input" id="payPwOld" placeholder="请输入当前口令" autocomplete="off">
+                        <div class="form-hint" id="payPwOldHint"></div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label">新支付密码</label>
+                            <input type="password" class="form-input" id="payPwNew" placeholder="至少 6 位" autocomplete="new-password">
+                            <div class="form-hint">不要与登录密码相同</div>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">确认新支付密码</label>
+                            <input type="password" class="form-input" id="payPwConfirm" placeholder="再次输入" autocomplete="new-password">
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                        <button type="submit" class="btn-primary" id="payPwBtn">保存支付密码</button>
+                        <button type="button" class="btn-secondary" id="payPwPasskeyBtn" style="display:none;">
+                            用通行密钥确认
+                        </button>
+                    </div>
                 </form>
             </div>
 
@@ -1078,31 +1118,146 @@
         document.getElementById('btnReloadSessions')
             .addEventListener('click', loadSessions);
 
-        // 注销账户确认
-        function showDeleteConfirm() {
-            const password = prompt('请输入你的密码以确认注销账户：');
-            if (!password) return;
-
+        // 注销账户确认：走统一的二次验证（支付密码 / 动态码 / 通行密钥），
+        // 不再拿登录密码当资金口令用。
+        async function showDeleteConfirm() {
             if (!confirm('确定要注销账户吗？此操作不可撤销！')) return;
+
+            const extra = await window.apxStepUp({
+                title: '注销账户',
+                message: '注销后账号数据不可恢复，请先完成身份验证。'
+            });
+            if (!extra) return;
+
+            if (!confirm('最后确认：真要注销这个账户吗？')) return;
 
             fetch('/api/user/delete', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ password })
+                body: JSON.stringify(extra)
             })
             .then(res => res.json().then(data => ({ ok: res.ok, data })))
             .then(({ ok, data }) => {
                 if (ok) {
                     alert('账户已注销');
-                    window.location.href = '/login';
+                    window.apxNav ? window.apxNav('/login') : (window.location.href = '/login');
                 } else {
-                    alert(data.error || '注销失败');
+                    alert(data.error || data.message || '注销失败');
                 }
             })
             .catch(() => {
                 alert('网络错误，请稍后重试');
             });
         }
+
+        // ---------- 支付密码（独立于登录密码） ----------
+        (function () {
+            const form = document.getElementById('payPwForm');
+            if (!form) return;
+            let st = {}, sg = {};
+
+            function render() {
+                const has = !!st.has_pay_password;
+                const hasLogin = !!st.has_login_password;
+                document.getElementById('payPwState').textContent =
+                    has ? ('状态：已设置' + (st.set_at ? '（' + st.set_at + '）' : ''))
+                        : '状态：未设置';
+                document.getElementById('payPwOldLabel').textContent =
+                    has ? '当前支付密码' : (hasLogin ? '登录密码（首次设置需再确认一次身份）' : '');
+                document.getElementById('payPwOldGroup').style.display =
+                    (has || hasLogin) ? '' : 'none';
+                document.getElementById('payPwOldHint').textContent =
+                    has ? '也可以改用动态验证码或通行密钥确认' : '';
+                document.getElementById('payPwPasskeyBtn').style.display =
+                    (sg.can_passkey || sg.can_totp) ? '' : 'none';
+
+                // 改密表单适配外部登录账号（没有可用的本地登录密码）
+                const oldGroup = document.getElementById('oldPassword');
+                const oldLabel = document.getElementById('oldPasswordLabel');
+                const oldHint = document.getElementById('oldPasswordHint');
+                if (oldGroup && oldLabel) {
+                    if (hasLogin) {
+                        oldLabel.textContent = '当前密码';
+                        oldGroup.placeholder = '请输入当前密码';
+                        oldGroup.required = true;
+                        if (oldHint) oldHint.textContent = '';
+                    } else {
+                        oldLabel.textContent = '当前密码（可留空）';
+                        oldGroup.placeholder = '外部登录账号可留空';
+                        oldGroup.required = false;
+                        if (oldHint) oldHint.textContent =
+                            '该账号通过外部登录创建，尚无本地登录密码；留空即可设置第一个密码。';
+                    }
+                }
+            }
+
+            async function load() {
+                try {
+                    const r = await fetch('/api/user/pay-password');
+                    const d = await r.json();
+                    st = d.state || {}; sg = d.signals || {};
+                } catch (e) { st = {}; sg = {}; }
+                render();
+            }
+
+            async function submit(extra) {
+                const np = document.getElementById('payPwNew').value;
+                const cp = document.getElementById('payPwConfirm').value;
+                if (np.length < 6) {
+                    showAlert('payPwAlert', '支付密码至少 6 位', 'error'); return;
+                }
+                if (np !== cp) {
+                    showAlert('payPwAlert', '两次输入的新支付密码不一致', 'error'); return;
+                }
+                const body = Object.assign({ new_password: np }, extra || {});
+                if (!extra) {
+                    const cur = document.getElementById('payPwOld').value;
+                    if (st.has_pay_password) body.old_password = cur;
+                    else if (st.has_login_password) body.login_password = cur;
+                }
+                const r = await fetch('/api/user/pay-password', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                const d = await r.json();
+                if (r.ok) {
+                    showAlert('payPwAlert', '支付密码已保存', 'success');
+                    document.getElementById('payPwNew').value = '';
+                    document.getElementById('payPwConfirm').value = '';
+                    document.getElementById('payPwOld').value = '';
+                    await load();
+                } else {
+                    showAlert('payPwAlert', d.error || '保存失败', 'error');
+                }
+            }
+
+            form.addEventListener('submit', function (e) { e.preventDefault(); submit(); });
+
+            const pkBtn = document.getElementById('payPwPasskeyBtn');
+            if (pkBtn) {
+                pkBtn.addEventListener('click', async function () {
+                    const np = document.getElementById('payPwNew').value;
+                    if (np.length < 6) {
+                        showAlert('payPwAlert', '请先填写新支付密码（至少 6 位）', 'error');
+                        return;
+                    }
+                    const extra = await window.apxStepUp({
+                        title: '确认身份',
+                        message: '选择通行密钥（或动态验证码）完成身份确认。',
+                        signals: {
+                            has_pay_password: false,
+                            can_totp: !!sg.can_totp,
+                            can_passkey: !!sg.can_passkey
+                        }
+                    });
+                    if (!extra) return;
+                    await submit(extra);
+                });
+            }
+
+            load();
+        })();
 
         // 退出登录
         async function logout() {

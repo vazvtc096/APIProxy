@@ -7,6 +7,7 @@ from quart import Blueprint, request, session, jsonify, Response, render_templat
 from ..app import app
 from ..core import *
 from .. import social, oauth, upstreams, pricing
+from .. import pay_password as _pay_password
 from .. import hooks as _hooks
 from .. import announcements as _ann
 from .. import notifications as _ntf
@@ -1321,24 +1322,25 @@ async def send_transfer():
     data = await request.get_json() or {}
     to_uid = data.get('to_uid', '').strip()
     amount = data.get('amount', 0.0)
-    password = data.get('password', '')
-    # 前端祝福语/备注字段历史上不统一（转账用 remark、红包用 message），两者都认
+    # 备注字段历史上不统一（转账用 remark、红包用 message），两者都认
     remark = (data.get('remark') or data.get('message') or '').strip()
     
     if not to_uid:
         return jsonify({'error': 'Recipient UID required'}), 400
     if not amount or amount <= 0:
         return jsonify({'error': 'Amount must be positive'}), 400
-    if not password:
-        return jsonify({'error': 'Password required for confirmation'}), 400
-    
+
+    # 二次验证：独立支付密码 / 动态验证码 / 通行密钥（绝不复用登录密码）
+    _su_ok, _su_reason = await _pay_password.web_step_up(session['user'], data)
+    if not _su_ok:
+        _body, _code = _pay_password.step_up_fail(session['user'], _su_reason)
+        return jsonify(_body), _code
+
     # 金额限制
     if amount > 1000:
         return jsonify({'error': 'Maximum transfer amount is 1000'}), 400
     
-    # 验证密码
-    if not verify_password(password, user['user_password']):
-        return jsonify({'error': 'Password incorrect'}), 400
+    # 二次验证已在金额校验前完成（独立支付密码 / TOTP / Passkey）
     
     # 检查余额
     if user['balence'] < amount:
@@ -1471,24 +1473,25 @@ async def send_redpacket():
     data = await request.get_json() or {}
     to_uid = data.get('to_uid', '').strip()
     amount = data.get('amount', 0.0)
-    password = data.get('password', '')
-    # 前端祝福语/备注字段历史上不统一（转账用 remark、红包用 message），两者都认
+    # 备注字段历史上不统一（转账用 remark、红包用 message），两者都认
     remark = (data.get('remark') or data.get('message') or '').strip()
     
     if not to_uid:
         return jsonify({'error': 'Recipient UID required'}), 400
     if not amount or amount <= 0:
         return jsonify({'error': 'Amount must be positive'}), 400
-    if not password:
-        return jsonify({'error': 'Password required for confirmation'}), 400
-    
+
+    # 二次验证：独立支付密码 / 动态验证码 / 通行密钥（绝不复用登录密码）
+    _su_ok, _su_reason = await _pay_password.web_step_up(session['user'], data)
+    if not _su_ok:
+        _body, _code = _pay_password.step_up_fail(session['user'], _su_reason)
+        return jsonify(_body), _code
+
     # 金额限制
     if amount > 200:
         return jsonify({'error': 'Maximum red packet amount is 200'}), 400
     
-    # 验证密码
-    if not verify_password(password, user['user_password']):
-        return jsonify({'error': 'Password incorrect'}), 400
+    # 二次验证已在金额校验前完成（独立支付密码 / TOTP / Passkey）
     
     # 检查余额
     if user['balence'] < amount:

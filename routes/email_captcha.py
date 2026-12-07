@@ -51,8 +51,26 @@ async def send_email_code():
 
 @email_captcha_bp.route('/api/captcha/mode', methods=['GET'])
 async def captcha_mode():
-    """返回当前验证模式，前端据此决定显示邮箱验证还是滑块验证码"""
-    return jsonify({'smtp_configured': SMTP_CONFIGURED}), 200
+    """返回当前验证模式，前端据此决定显示邮箱验证还是滑块验证码。
+
+    Turnstile 启用后，滑块只是多余的一道（人机判定已由 Cloudflare 完成），
+    因此该字段让前端隐藏滑块；邮箱验证码仍然保留（用于证明邮箱归属）。
+    """
+    from .. import configs as _cfg
+    ts_on = False
+    ts_key = ''
+    try:
+        from .. import turnstile as _ts
+        ts_on = _ts.is_enabled()
+        ts_key = _ts.site_key() if ts_on else ''
+    except Exception:
+        ts_on = False
+        ts_key = ''
+    return jsonify({
+        'smtp_configured': _cfg.smtp_configured(),
+        'turnstile_enabled': ts_on,
+        'turnstile_site_key': ts_key,
+    }), 200
 
 
 

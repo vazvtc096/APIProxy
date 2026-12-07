@@ -450,8 +450,8 @@
                 <input type="text" class="form-input" id="transferRemark" placeholder="转账备注">
             </div>
             <div class="form-group">
-                <label class="form-label">登录密码</label>
-                <input type="password" class="form-input" id="transferPassword" placeholder="请输入登录密码确认" autocomplete="current-password">
+                <label class="form-label">安全确认</label>
+                <div class="form-hint">提交后弹出验证：支付密码 / 动态验证码 / 通行密钥，任选其一。</div>
             </div>
             <div class="modal-actions">
                 <button class="btn btn-secondary" data-action="hideTransferModal">取消</button>
@@ -473,8 +473,8 @@
                 <input type="text" class="form-input" id="redpacketMessage" placeholder="恭喜发财，大吉大利">
             </div>
             <div class="form-group">
-                <label class="form-label">登录密码</label>
-                <input type="password" class="form-input" id="redpacketPassword" placeholder="请输入登录密码确认" autocomplete="current-password">
+                <label class="form-label">安全确认</label>
+                <div class="form-hint">提交后弹出验证：支付密码 / 动态验证码 / 通行密钥，任选其一。</div>
             </div>
             <div class="modal-actions">
                 <button class="btn btn-secondary" data-action="hideRedpacketModal">取消</button>
@@ -888,31 +888,22 @@
         // 发送转账
         async function sendTransfer() {
             if (!currentFriend) return;
-            
+
             const amount = parseFloat(document.getElementById('transferAmount').value);
             const remark = document.getElementById('transferRemark').value;
-            const password = document.getElementById('transferPassword').value;
-            
+
             if (!amount || amount <= 0) {
                 showToast('请输入有效金额', 'error');
                 return;
             }
-            if (!password) {
-                showToast('请输入登录密码确认', 'error');
-                return;
-            }
 
             try {
-                const res = await fetch('/api/chat/transfer', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        to_uid: currentFriend.uid,
-                        amount: amount,
-                        remark: remark,
-                        password: password
-                    })
-                });
+                // 二次验证由统一弹窗完成（支付密码 / 动态码 / 通行密钥）
+                const res = await window.apxStepUpFetch('/api/chat/transfer', {
+                    to_uid: currentFriend.uid,
+                    amount: amount,
+                    remark: remark
+                }, { title: '确认转账' });
                 const data = await res.json();
                 if (res.ok) {
                     showToast('转账成功', 'success');
@@ -948,31 +939,22 @@
         // 发送红包
         async function sendRedpacket() {
             if (!currentFriend) return;
-            
+
             const amount = parseFloat(document.getElementById('redpacketAmount').value);
             const message = document.getElementById('redpacketMessage').value;
-            const password = document.getElementById('redpacketPassword').value;
-            
+
             if (!amount || amount <= 0) {
                 showToast('请输入有效金额', 'error');
                 return;
             }
-            if (!password) {
-                showToast('请输入登录密码确认', 'error');
-                return;
-            }
 
             try {
-                const res = await fetch('/api/chat/redpacket', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        to_uid: currentFriend.uid,
-                        amount: amount,
-                        message: message,
-                        password: password
-                    })
-                });
+                // 二次验证由统一弹窗完成（支付密码 / 动态码 / 通行密钥）
+                const res = await window.apxStepUpFetch('/api/chat/redpacket', {
+                    to_uid: currentFriend.uid,
+                    amount: amount,
+                    message: message
+                }, { title: '确认发送红包' });
                 const data = await res.json();
                 if (res.ok) {
                     showToast('红包发送成功', 'success');

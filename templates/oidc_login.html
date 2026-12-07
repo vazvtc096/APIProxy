@@ -29,7 +29,7 @@
       {% if providers %}
       <div class="providers">
         {% for p in providers %}
-        <a class="pbtn" href="/oidc/login/{{ p.id }}">
+        <a class="pbtn" href="/oidc/login/{{ p.id }}{% if next_url %}?next={{ next_url|urlencode }}{% endif %}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2h-1V6a5 5 0 0 0-5-5z"/></svg>
           使用 {{ p.display_name or p.name }} 登录
         </a>
@@ -38,7 +38,7 @@
       {% else %}
       <div class="empty">暂未配置可用的外部登录提供方。</div>
       {% endif %}
-      <a class="back" href="/login">返回账号密码登录</a>
+      <a class="back" href="/login{% if next_url %}?next={{ next_url|urlencode }}{% endif %}">返回账号密码登录</a>
     </div>
   </div>
 </body>
