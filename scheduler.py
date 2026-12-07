@@ -41,6 +41,36 @@ def _db_query(sql, args=None):
     finally:
         conn.close()
 
+def _insert_returning_id(sql: str, args=None) -> int:
+    """执行 INSERT 并返回新行的自增 id。
+
+    **不能**用 `SELECT last_insert_rowid()`：那是 SQLite 专用函数，
+    PostgreSQL 上会直接报 function does not exist，导致创建定时任务整体失败。
+    PG 走 `INSERT ... RETURNING id`。
+    """
+    conn = _get_conn()
+    try:
+        from . import db as _db
+        with conn:
+            cur = conn.cursor()
+            if _db.is_postgres():
+                cur.execute(sql.rstrip().rstrip(";") + " RETURNING id", args or ())
+            else:
+                cur.execute(sql, args or ())
+                cur.execute("SELECT last_insert_rowid() AS id")
+            row = cur.fetchone()
+            conn.commit()
+            if not row:
+                return 0
+            rec = dict(row) if not isinstance(row, dict) else row
+            return int(rec.get("id") or 0)
+    except Exception as e:
+        logging.error(f"insert returning id failed: {e}")
+        return 0
+    finally:
+        conn.close()
+
+
 def _db_transaction(operations):
     """执行数据库事务（同步）"""
     conn = _get_conn()
@@ -801,18 +831,15 @@ def create_task(task_name: str, behavior: str, scope: str, params: dict,
     # 插入任务
     params_json = json.dumps(params, ensure_ascii=False)
     
-    result = _db_query(
-        """INSERT INTO scheduled_tasks 
+    sql = ("""INSERT INTO scheduled_tasks 
            (task_name, behavior, scope, params, start_time, end_time, frequency, 
             cron_expression, next_run_at, created_by, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')""",
-        (task_name, behavior, scope, params_json, start_time, end_time, 
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')""")
+    task_id = _insert_returning_id(
+        sql,
+        (task_name, behavior, scope, params_json, start_time, end_time,
          frequency, cron_expression, next_run_str, created_by)
     )
-    
-    # 获取新创建的任务ID
-    tasks = _db_query("SELECT last_insert_rowid() as id")
-    task_id = tasks[0]['id'] if tasks else 0
     
     logger.info(f"创建定时任务: {task_id} - {task_name}")
     return task_id

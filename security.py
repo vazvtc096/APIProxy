@@ -491,6 +491,14 @@ def eval_duration(expr: str, n: int):
             if isinstance(node, _ast.Call):
                 if not isinstance(node.func, _ast.Name) or node.func.id not in ("min", "max", "abs"):
                     raise ValueError("不支持的函数调用")
+            elif isinstance(node, _ast.BinOp) and isinstance(node.op, _ast.Pow):
+                # 幂运算指数必须是 <=64 的字面量：否则 `9**9**9` 之类会让
+                # 大整数幂计算吃掉 CPU（虽是管理员配置面，也不该能被拖死）。
+                rhs = node.right
+                if (not isinstance(rhs, _ast.Constant)
+                        or not isinstance(rhs.value, (int, float))
+                        or rhs.value > 64):
+                    raise ValueError("幂运算指数必须是 <=64 的字面量")
             elif not isinstance(node, (
                 _ast.Expression, _ast.BinOp, _ast.UnaryOp, _ast.Constant,
                 _ast.Name, _ast.Load, _ast.Add, _ast.Sub, _ast.Mult,

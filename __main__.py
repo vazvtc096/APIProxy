@@ -281,6 +281,14 @@ def init_database() -> None:
     except Exception as e:
         logger.error(f"ensure_subsystem_tables failed: {e}")
 
+    # 豁免申请表：init_exemption_table 此前从未被调用，表实际不存在，
+    # 导致 /api/exemption/request 一律 500。这里补上建表（幂等）。
+    try:
+        from .exemption import init_exemption_table
+        init_exemption_table()
+    except Exception as e:
+        logger.error(f"init_exemption_table failed: {e}")
+
     # 清理历史残留，避免表无限增长
     for cleanup in (core._cleanup_rate_limits_sync, core._cleanup_expired_sessions_sync):
         try:
@@ -310,6 +318,29 @@ def start_background_services() -> None:
         logger.info(f"Pricing schedules loaded from DB: {rows} rows")
     except Exception as e:
         logger.error(f"Pricing reload from DB failed: {e}")
+
+    # 红包过期退款：超时未领取的红包金额会永久悬空（发送方已扣、接收方未加），
+    # 这里起一个低频守护线程定期清理并退款。
+    try:
+        import threading as _threading
+
+        def _redpacket_expiry_loop():
+            from .routes import social as _social_routes
+            interval = 600.0
+            while True:
+                try:
+                    n = _social_routes.expire_red_packets(24.0)
+                    if n:
+                        logger.info(f"Red packet expiry: {n} expired and refunded")
+                except Exception as ex:      # noqa: BLE001
+                    logger.error(f"Red packet expiry loop failed: {ex}")
+                _threading.Event().wait(interval)
+
+        _threading.Thread(target=_redpacket_expiry_loop, daemon=True,
+                          name="redpacket-expiry").start()
+        logger.info("Red packet expiry loop started (every 10 min, 24h TTL)")
+    except Exception as e:
+        logger.warning(f"Red packet expiry loop not started: {e}")
 
     # Debug Console 独立监听线程：仅在开关打开时启动。
     # 历史实现无条件启动，导致 DEBUG_CONSOLE_ENABLED=false 只管住了 API 鉴权、

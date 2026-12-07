@@ -18,6 +18,7 @@ import secrets
 import time
 from typing import Tuple, Optional
 from .db import get_conn
+from . import db as _db
 from .core import _get_client_ip
 
 # 配置
@@ -70,10 +71,20 @@ def _generate_key() -> str:
 
 
 def init_exemption_table() -> None:
-    """初始化豁免请求表（应用启动时调用）"""
+    """初始化豁免请求表（应用启动时调用，幂等）。
+
+    历史缺陷：本函数**从未被任何地方调用**，表实际上不存在，
+    于是 `/api/exemption/request` 一提交就 `no such table` → 500，功能整体不可用。
+
+    方言注意：`strftime('%s','now')` 是 SQLite 专用，PG 上会报函数不存在；
+    且 PG 的 `REAL` 是 float4，存十位 epoch 秒会损失到分钟级精度，故用 DOUBLE PRECISION。
+    """
+    created_at_ddl = ("DOUBLE PRECISION DEFAULT EXTRACT(EPOCH FROM NOW())"
+                      if _db.is_postgres()
+                      else "REAL DEFAULT (strftime('%s','now'))")
     conn = get_conn()
     with conn:
-        conn.execute("""
+        conn.execute(f"""
             CREATE TABLE IF NOT EXISTS exemption_requests (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 requester_ip TEXT NOT NULL,
@@ -89,7 +100,7 @@ def init_exemption_table() -> None:
                 used_by TEXT,
                 used_ip TEXT,
                 reject_reason TEXT,
-                created_at REAL DEFAULT (strftime('%s','now'))
+                created_at {created_at_ddl}
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_exemption_status ON exemption_requests(status)")

@@ -1321,7 +1321,11 @@ async def send_transfer():
     
     data = await request.get_json() or {}
     to_uid = data.get('to_uid', '').strip()
-    amount = data.get('amount', 0.0)
+    # 金额一律转成 float：客户端传字符串（"100"）时直接比较会 TypeError → 500
+    try:
+        amount = float(data.get('amount', 0) or 0)
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Amount must be a number'}), 400
     # 备注字段历史上不统一（转账用 remark、红包用 message），两者都认
     remark = (data.get('remark') or data.get('message') or '').strip()
     
@@ -1386,11 +1390,15 @@ async def send_transfer():
             )
             
             # 增加接收方余额
-            new_receiver_balence = round(target_user['balence'] + amount, 6)
+            # 注意：不能拿事务外读到的 target_user['balence'] 做加法 —— 两笔并发转账
+            # 会给同一收款人互相覆盖（丢失更新）。这里用 SQL 层原子自增。
             cur.execute(
-                "UPDATE users SET balence = ? WHERE uid = ?",
-                (new_receiver_balence, to_uid)
+                "UPDATE users SET balence = COALESCE(balence, 0) + ? WHERE uid = ?",
+                (amount, to_uid)
             )
+            cur.execute("SELECT balence FROM users WHERE uid = ?", (to_uid,))
+            _recv_row = cur.fetchone()
+            new_receiver_balence = round(float(_recv_row['balence'] or 0), 6)
             
             # 创建转账消息
             msg_id = _generate_message_id()
@@ -1472,7 +1480,11 @@ async def send_redpacket():
     
     data = await request.get_json() or {}
     to_uid = data.get('to_uid', '').strip()
-    amount = data.get('amount', 0.0)
+    # 金额一律转成 float：客户端传字符串（"100"）时直接比较会 TypeError → 500
+    try:
+        amount = float(data.get('amount', 0) or 0)
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Amount must be a number'}), 400
     # 备注字段历史上不统一（转账用 remark、红包用 message），两者都认
     remark = (data.get('remark') or data.get('message') or '').strip()
     
@@ -1757,3 +1769,81 @@ async def transactions_page():
     return await render_template('social_transactions.html')
 
 
+
+
+# ---------- 红包过期退款 ----------
+#
+# 历史缺陷：红包只有 claim 时才会入账，而 status='expired' 从来没有任何代码写入，
+# 也没有定时任务。发出的红包若无人领取，金额永久悬空 —— 发送方已扣款，
+# 接收方永远拿不到，且没有任何回退路径。
+#
+# 这里补上过期扫描：超过 REDPACKET_EXPIRE_HOURS（默认 24h）仍未领取的红包
+# 置为 expired，并把金额退回发送方（与状态更新同一事务，避免双重入账）。
+
+
+def _age_seconds_sql(col: str) -> str:
+    """「记录存在了多少秒」的 DB 侧表达式（不能用 Python 解析 DB 时间戳：
+    SQLite 存的是 UTC 文本，本地时区解析会差 8 小时）。"""
+    if db.is_postgres():
+        return f"EXTRACT(EPOCH FROM (NOW() - {col}))"
+    return f"(strftime('%s','now') - strftime('%s', {col}))"
+
+
+def expire_red_packets(max_age_hours: float = 24.0) -> int:
+    """把超时未领取的红包置为 expired 并退款。返回处理条数。"""
+    try:
+        cutoff_seconds = float(max_age_hours) * 3600.0
+    except (TypeError, ValueError):
+        cutoff_seconds = 24.0 * 3600.0
+
+    conn = _get_conn()
+    handled = 0
+    try:
+        db.begin_write(conn)
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT message_id, from_uid, from_name, amount FROM chat_messages "
+            "WHERE type = 'redpacket' AND status = 'sent' "
+            f"AND {_age_seconds_sql('created_at')} >= ?", (cutoff_seconds,))
+        for row in (cur.fetchall() or []):
+            rec = dict(row) if not isinstance(row, dict) else row
+            mid = rec.get('message_id')
+            from_uid = rec.get('from_uid') or ''
+            amount = float(rec.get('amount') or 0)
+            if not mid or amount <= 0:
+                continue
+            cur.execute(
+                "UPDATE chat_messages SET status = 'expired' "
+                "WHERE message_id = ? AND status = 'sent'", (mid,))
+            if cur.rowcount != 1:
+                continue        # 并发下已被领取 / 已处理，跳过
+            if from_uid:
+                cur.execute(
+                    "UPDATE users SET balence = COALESCE(balence, 0) + ? WHERE uid = ?",
+                    (amount, from_uid))
+                cur.execute("SELECT balence FROM users WHERE uid = ?", (from_uid,))
+                balance_row = cur.fetchone()
+                new_bal = 0.0
+                if balance_row is not None:
+                    bal = (dict(balance_row) if not isinstance(balance_row, dict)
+                           else balance_row).get('balence')
+                    new_bal = round(float(bal or 0), 6)
+                cur.execute(
+                    "INSERT INTO balence_transactions "
+                    "(transaction_id, user_uid, user_name, type, amount, balence_after, "
+                    " related_id, remark) VALUES (?, ?, ?, 'redpacket_refund', ?, ?, ?, ?)",
+                    (_generate_transaction_id(), from_uid,
+                     rec.get('from_name') or '', amount, new_bal, mid,
+                     '红包超时未领取，已退回'))
+            handled += 1
+        conn.commit()
+        return handled
+    except Exception as e:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        logging.error(f"expire_red_packets failed: {e}")
+        return 0
+    finally:
+        conn.close()

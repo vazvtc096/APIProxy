@@ -149,6 +149,13 @@ curl http://localhost:5000/metrics
 | `CLOUDFLARE_TRUSTED` | `auto` | 是否信任 Cloudflare 转发的真实 IP |
 | `pricing` | — | 模型定价（default / models / schedules / `model@upstream`） |
 | `OAUTH_JWT_SECRET` | 空 | OAuth JWT 签名密钥（**生产必填，fail-closed**） |
+| `MOUNT_PATH` | 空 | 反代挂在子路径时填前缀（如 `/apiproxy`），HTML 与内联 JS 自动补前缀 |
+| `SMTP_AUTH` | `auto` | SMTP 认证策略：`auto`（有账号密码就认证）/ `always` / `never` |
+| `TURNSTILE_SITE_KEY` | 空 | Cloudflare Turnstile 前端 site key（与 secret 配齐即启用） |
+| `TURNSTILE_SECRET_KEY` | 空 | Turnstile 服务端 secret |
+| `TURNSTILE_FAIL_OPEN` | `false` | 校验请求本身失败时是否放行（默认拒绝） |
+| `METRICS_TOKEN` | 空 | 配置后 `/metrics` 要求 Bearer；未配置仅放行回环/私网 |
+| `HEALTH_DETAIL_INTERNAL_ONLY` | `true` | `/api/health/endpoints`、`/health/ui` 是否仅内网可访问 |
 
 完整配置项与注释见 [`config.yaml.example`](config.yaml.example)（`config.yaml` 含密钥不入库）。
 
@@ -169,6 +176,10 @@ curl http://localhost:5000/metrics
 - **CSRF**：同步令牌 + Origin/Referer 双校验，配合 CSP nonce。
 - **限流**：Redis 优先（原子 INCR + EXPIRE），SQLite 回退（事务写锁）。
 - **封禁**：账号封禁（含到期时间）、IP 黑名单、行为违规自动封禁。
+- **支付密码**：转账 / 红包 / 注销等资金操作使用**独立于登录密码**的支付密码，绝不复用登录密码；
+  二次验证支持支付密码 / 动态验证码 / 通行密钥三选一（`pay_password.py`）。
+- **注册人机验证**：可选 Cloudflare Turnstile（`TURNSTILE_*`）+ 蜜罐字段 + 保留用户名 + 单 IP 注册配额；
+  未配置 Turnstile 时回退自研滑块 / 邮箱验证码。
 
 ### OAuth 2.0
 
@@ -192,12 +203,17 @@ curl http://localhost:5000/metrics
 | `/v1/chat/completions` | OpenAI 兼容聊天补全（流式 + 非流式） |
 | `/v1/responses` | OpenAI Responses 兼容端点 |
 | `/v1/models`、`/api/models` | 模型列表（合并所有上游，带缓存） |
+| `/v1/audio/*`、`/v1/images/edits` | 语音转写 / 翻译 / 语音合成、图像编辑（multipart） |
+| `/v1/videos/generations` | 视频生成 |
+| `/v1beta/models/<m>:generateContent` | Gemini 兼容端点 |
+| `/v1/tasks/{plugin_key}`、`/v1/tasks/<id>` | 异步任务提交与查询 |
 | `/api/chat/*` | 会话内聊天（社交聊天） |
-| `/register`、`/login` | 注册 / 登录 |
-| `/api/user/*` | 用户信息、设置、API Key 管理 |
-| `/api/admin/*` | 管理端（用户、充值、封禁、白名单） |
+| `/register`、`/login`、`/login/oidc` | 注册 / 登录 / 外部 OIDC 登录 |
+| `/api/user/*` | 用户信息、设置、API Key、通行密钥、支付密码 |
+| `/api/admin/*` | 管理端（用户、充值、封禁、白名单、套餐、渠道） |
 | `/api/recharge/*` | 充值请求与审批 |
-| `/oauth/*` | OAuth 2.0 授权服务器 |
+| `/oauth/*` | OAuth 2.0 授权服务器（含应用自助注册 `/api/oauth/apps`） |
+| `/oidc/*` | OIDC 依赖方（外部身份提供方登录） |
 | `/api/debug-console/*` | Debug Console Web 管理端 |
 | `/health`、`/ready` | 存活 / 就绪探针 |
 | `/metrics` | Prometheus 指标 |
@@ -213,11 +229,12 @@ curl http://localhost:5000/metrics
 cd .. && PYTHONPATH=. python -m pytest APIProxy/tests/
 ```
 
-共 **77 个测试用例**，覆盖：
+共 **914 测试用例**（`pytest --collect-only -q | tail -1` 可查当前数量），覆盖：
 
 - 计费、封禁、调度频率、内容净化、CIDR/OAuth 纯函数
-- WAF 攻击特征正则、OAuth PKCE/JWT
-- 端到端集成测试（WAF 中间件拦截、OAuth 端点鉴权）
+- WAF 攻击特征正则、OAuth PKCE/JWT、WebAuthn 真实 P-256 验签
+- 支付密码 / step-up 三因子、Turnstile、注册护栏、登录回跳防开放重定向
+- 端到端集成：WAF 中间件拦截、OAuth 端点鉴权、资金端点二次验证契约
 
 ---
 

@@ -209,6 +209,8 @@ CODE_EXPIRE_SECONDS = 300  # 5 分钟
 MAX_SEND_PER_DAY = 10
 # 发送间隔（秒）
 SEND_INTERVAL = 60  # 1 分钟
+# 单条验证码允许的最大错误次数（超过即作废，防 6 位码爆破）
+_MAX_CODE_ATTEMPTS = 5
 
 # 验证码字符集：大写字母 + 数字（36 字符）
 CODE_CHARSET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
@@ -242,7 +244,9 @@ def send_verification_email(email: str) -> tuple[bool, str]:
         (success: bool, message: str)
     """
     server, port, smtp_user, smtp_pass, smtp_from = _smtp_conf()
-    if not smtp_user or not smtp_pass:
+    # 是否可用取决于 smtp_configured()（支持本机/内网免认证中继），
+    # 不能只看 user/pass —— 否则 127.0.0.1:25 这类中继会被误判成「未配置」。
+    if not configs.smtp_configured():
         return False, "邮箱服务未配置"
     
     # 检查发送频率
@@ -333,6 +337,13 @@ def verify_code(email: str, code: str, expected_type: str = None, expected_usern
     if not record:
         return False, "请先获取验证码"
 
+    # 错误次数上限：6 位码本身可爆破，必须限制单条验证码的尝试次数，
+    # 命中上限直接作废（要求重新获取验证码）。
+    attempts = int(record.get('failed_attempts') or 0)
+    if attempts >= _MAX_CODE_ATTEMPTS:
+        del _verification_codes[email]
+        return False, "验证码错误次数过多，请重新获取"
+
     # 检查是否过期
     if time.time() > record['expire_at']:
         del _verification_codes[email]
@@ -358,6 +369,7 @@ def verify_code(email: str, code: str, expected_type: str = None, expected_usern
     try:
         stored_code = _decrypt_code(record['encrypted_code'])
         if stored_code != code:
+            record['failed_attempts'] = attempts + 1
             return False, "验证码错误"
     except Exception:
         return False, "验证码错误"
@@ -390,7 +402,9 @@ def send_password_reset_email(email: str, username: str) -> tuple[bool, str]:
         (success: bool, message: str)
     """
     server, port, smtp_user, smtp_pass, smtp_from = _smtp_conf()
-    if not smtp_user or not smtp_pass:
+    # 是否可用取决于 smtp_configured()（支持本机/内网免认证中继），
+    # 不能只看 user/pass —— 否则 127.0.0.1:25 这类中继会被误判成「未配置」。
+    if not configs.smtp_configured():
         return False, "邮箱服务未配置"
     
     # 检查发送频率
@@ -477,7 +491,9 @@ def send_low_balance_email(email: str, username: str, balance: float, threshold:
         (success: bool, message: str)
     """
     server, port, smtp_user, smtp_pass, smtp_from = _smtp_conf()
-    if not smtp_user or not smtp_pass:
+    # 是否可用取决于 smtp_configured()（支持本机/内网免认证中继），
+    # 不能只看 user/pass —— 否则 127.0.0.1:25 这类中继会被误判成「未配置」。
+    if not configs.smtp_configured():
         return False, "邮箱服务未配置"
 
     subject = "APIProxy - 余额不足提醒"
@@ -532,7 +548,9 @@ def send_login_alert_email(email: str, username: str, ip: str, user_agent: str, 
         (success: bool, message: str)
     """
     server, port, smtp_user, smtp_pass, smtp_from = _smtp_conf()
-    if not smtp_user or not smtp_pass:
+    # 是否可用取决于 smtp_configured()（支持本机/内网免认证中继），
+    # 不能只看 user/pass —— 否则 127.0.0.1:25 这类中继会被误判成「未配置」。
+    if not configs.smtp_configured():
         return False, "邮箱服务未配置"
     
     # 构造邮件内容
