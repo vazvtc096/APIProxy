@@ -15,6 +15,14 @@ from .. import waf as _waf
 pages_bp = Blueprint('pages', __name__)
 
 
+def _debug_console_web_enabled() -> bool:
+    """浏览器形态的 Debug Console 是否开启（默认关闭；读 configs 现算，便于热改）。"""
+    try:
+        return bool(configs.DEBUG_CONSOLE_WEB_ENABLED)
+    except Exception:
+        return False
+
+
 # ---------- 站点图标 ----------
 import os as _os
 # pages.py 位于 APIProxy/routes/ 下：上溯两级即 APIProxy 包根，static 在其下
@@ -39,7 +47,16 @@ async def favicon_svg():
 
 @pages_bp.route('/api/debug-console', methods=['POST'])
 async def debug_console_execute():
-    """Debug Console 远程命令执行"""
+    """Debug Console 命令执行（**仅本地 IPC / 显式开启 Web 时可用**）。
+
+    Debug Console 等价 SYSTEM/root：改余额、删用户、强停进程。默认关闭 Web 入口，
+    改用本机客户端 `python -m APIProxy.apxctl`。需要浏览器终端时显式设置
+    `DEBUG_CONSOLE_WEB_ENABLED=true`，并自行保证只在本机/内网可达。
+    """
+    if not _debug_console_web_enabled():
+        return jsonify({'error': 'Debug Console Web UI is disabled; '
+                                 'use the local client: python -m APIProxy.apxctl'}), 404
+
     # 兼容反向代理 / Cloudflare：取真实客户端 IP
     # 注意：必须在两条认证分支之外取值——下方日志无条件引用它，
     # 若只在密钥分支里赋值，管理员会话路径会在命令执行后抛 NameError（历史 Bug）。
@@ -182,7 +199,10 @@ async def docs_doc_page(slug):
 
 @pages_bp.route('/debug-console')
 async def debug_console_index():
-    """Debug Console 首页 - 未登录跳转到登录页"""
+    """Debug Console 首页 - 未登录跳转到登录页（Web 入口默认关闭）。"""
+    if not _debug_console_web_enabled():
+        return ('Debug Console Web UI is disabled.\n'
+                'Use the local client: python -m APIProxy.apxctl\n'), 404
     if _is_debug_console_authenticated():
         return redirect(url_for('debug_console_terminal_page'))
     return redirect(url_for('debug_console_login_page'))

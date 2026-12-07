@@ -217,6 +217,12 @@ OAUTH_MAX_APPS_PER_USER: 20
 DEBUG_CONSOLE_ENABLED: true
 DEBUG_CONSOLE_SECRET: ""
 DEBUG_CONSOLE_RSA_KEY_SIZE: 2048
+# 浏览器终端：默认关闭。Debug Console 是最高权限面，默认只给本机 IPC 客户端
+# （python -m APIProxy.apxctl）。确需网页操作时设 true，并自行确保只在本机/内网可达。
+DEBUG_CONSOLE_WEB_ENABLED: false
+# IPC 端点：不填 = 自动（POSIX 用 <数据目录>/debug-console.sock，Windows 用 127.0.0.1:5001）
+DEBUG_CONSOLE_SOCKET: ""
+DEBUG_CONSOLE_TCP_PORT: 5001
 CONSOLE_MAX_TIER: 2              # 主密钥最高权限 admin（0=info 1=op 2=admin）
 
 # ----------------------------------------------------------------------------

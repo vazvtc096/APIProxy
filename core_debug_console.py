@@ -1163,6 +1163,14 @@ def _start_debug_console_server_thread():
             loop.run_until_complete(server.serve_forever())
         except Exception as e:
             logging.error(f"Debug Console server error: {e}")
+        finally:
+            # 收尾清理：unix socket 文件与端点描述文件不应在进程退出后残留，
+            # 否则下次启动拿到的是陈旧路径（客户端会连到不存在的 socket）。
+            try:
+                from . import local_ipc
+                local_ipc.cleanup()
+            except Exception:
+                pass
     
     thread = threading.Thread(target=run_debug_console, daemon=True, name='Debug Console-Server')
     thread.start()

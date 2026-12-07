@@ -191,10 +191,36 @@ curl http://localhost:5000/metrics
 
 实现 RFC 6749 授权码模式 + PKCE（RFC 7636）、客户端凭证模式、设备授权流（RFC 8628），以及刷新令牌、吊销（RFC 7009）、内省（RFC 7662）、动态客户端注册（RFC 7591）。access token 为 HS256 JWT（无状态校验），refresh token 为不透明随机串并落库。详见 [`docs/OAUTH_GUIDE.md`](docs/OAUTH_GUIDE.md)。
 
-### Debug Console 远程控制台
+### Debug Console 本地控制台
 
-- TCP 服务（独立端口）+ Web 管理端双重认证。
-- 提供覆盖用户管理、充值审批、会话与 API Key 管理、IP 白名单等的运维命令集；含强停 / 重启等高危操作（均需二次确认，会截断在途请求与流式响应）。
+最高权限面（等价 SYSTEM/root：改余额、删用户、封号、强停进程），因此**默认不提供
+任何网页或对外网络入口**，只在本机通过 IPC 暴露：
+
+| 平台 | 传输 | 位置 |
+|---|---|---|
+| Linux/macOS | unix domain socket（0600） | `<数据目录>/debug-console.sock` |
+| Windows | 回环 TCP（`127.0.0.1`） | `127.0.0.1:5001`（`DEBUG_CONSOLE_TCP_PORT` 可改） |
+
+用客户端连接（端点与密钥自动发现，文件均为 0600）：
+
+```bash
+python -m APIProxy.apxctl            # 交互式
+python -m APIProxy.apxctl status     # 单条命令
+python -m APIProxy.apxctl "user list"
+```
+
+命令集覆盖用户管理、充值审批、会话与 API Key 管理、IP 白名单；强停 / 重启等高危
+操作需二次确认（会截断在途请求与流式响应）。
+
+**为什么不给网页**：这条链路一旦上网，就要同时扛住会话劫持、CSRF、XSS、反向代理
+配错和「管理员忘了关」，任何一处失守就是整机权限；而它本来也不需要远程可用。
+确需浏览器终端时显式设置 `DEBUG_CONSOLE_WEB_ENABLED=true`（默认 `false`），并自行
+保证只在本机 / 内网可达。
+
+**为什么 Windows 用回环 TCP 而不是命名管道**：`asyncio` 的服务端 API 里只有
+`start_unix_server`（明确 Unix-only），Windows 命名管道的服务端要依赖 pywin32，
+与「尽量不加依赖」的约定冲突。回环 TCP 不出主机，安全性由「只绑 127.0.0.1 +
+一次性密钥」保证。
 
 ### 集群
 
@@ -232,7 +258,7 @@ curl http://localhost:5000/metrics
 | `/api/recharge/*` | 充值请求与审批 |
 | `/oauth/*` | OAuth 2.0 授权服务器（含应用自助注册 `/api/oauth/apps`） |
 | `/oidc/*` | OIDC 依赖方（外部身份提供方登录） |
-| `/api/debug-console/*` | Debug Console Web 管理端 |
+| `/api/debug-console/*` | Debug Console Web 管理端（**默认不注册**，需 `DEBUG_CONSOLE_WEB_ENABLED=true`；常规用 `python -m APIProxy.apxctl`） |
 | `/health`、`/ready` | 存活 / 就绪探针 |
 | `/metrics` | Prometheus 指标 |
 

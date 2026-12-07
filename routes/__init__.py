@@ -16,7 +16,6 @@ def register_blueprints(app):
     from .social import social_bp
     from .oauth_routes import oauth_bp
     from .oidc_routes import oidc_bp
-    from .debug_console_routes import debug_console_bp
     from .console_routes import console_bp
     from .audit_routes import audit_bp
     from .auth_routes import auth_bp as secauth_bp
@@ -42,7 +41,15 @@ def register_blueprints(app):
     app.register_blueprint(social_bp)
     app.register_blueprint(oauth_bp)
     app.register_blueprint(oidc_bp)
-    app.register_blueprint(debug_console_bp)
+    # Debug Console 的 Web 面默认不注册：它是最高权限面，默认只走本机 IPC
+    # （`python -m APIProxy.apxctl`）。需要浏览器终端时显式开启。
+    try:
+        from ..configs import DEBUG_CONSOLE_WEB_ENABLED as _DC_WEB
+    except Exception:
+        _DC_WEB = False
+    if _DC_WEB:
+        from .debug_console_routes import debug_console_bp
+        app.register_blueprint(debug_console_bp)
     app.register_blueprint(console_bp)
     app.register_blueprint(audit_bp)
     app.register_blueprint(secauth_bp)

@@ -412,6 +412,24 @@ DEBUG_CONSOLE_ENABLED = _get_bool("DEBUG_CONSOLE_ENABLED", True)
 DEBUG_CONSOLE_SECRET = _get("DEBUG_CONSOLE_SECRET", "") or ""
 DEBUG_CONSOLE_RSA_KEY_SIZE = _get_int("DEBUG_CONSOLE_RSA_KEY_SIZE", 2048)
 
+# 传输层：本地 IPC（unix domain socket / 回环 TCP），不再对外监听。
+# 空 = 自动：POSIX 用 <数据目录>/debug-console.sock，Windows 用 127.0.0.1:<port>。
+DEBUG_CONSOLE_SOCKET = _get("DEBUG_CONSOLE_SOCKET", "") or ""
+DEBUG_CONSOLE_TCP_PORT = _env_int("APIPROXY_DEBUG_CONSOLE_TCP_PORT",
+                                  "DEBUG_CONSOLE_TCP_PORT", 5001)
+
+# Web 形态的浏览器终端：**默认关闭**。
+#
+# Debug Console 是最高权限面（SYSTEM/root 等价：改余额、封号、删用户、强停进程）。
+# 把它挂在公网 Web 上意味着这条链路要同时对抗：会话劫持、CSRF、XSS、反向代理
+# 配置错误、以及「管理员忘了关」——任何一处失守就是整机权限。而它本身并不需要
+# 远程可用：运维就在同一台机器上。
+#
+# 因此默认只提供**本地 IPC 客户端**（`python -m APIProxy.apxctl`，走 unix socket
+# 或回环 TCP）。确实需要浏览器终端时显式打开，并自行确保只在本机/内网可达。
+DEBUG_CONSOLE_WEB_ENABLED = _env_bool("APIPROXY_DEBUG_CONSOLE_WEB_ENABLED",
+                                      "DEBUG_CONSOLE_WEB_ENABLED", False)
+
 # ---------- Console 运维控制台（取代 Debug Console 的游戏化命名）----------
 # 复用 Debug Console 的开关与密钥：CONSOLE 是 Debug Console 的运维面重命名，鉴权共用一把最高权限密钥。
 CONSOLE_ENABLED = DEBUG_CONSOLE_ENABLED

@@ -105,6 +105,26 @@ def _set_config(key: str, value: str):
         conn.close()
 
 
+def _console_endpoint_desc() -> str:
+    """人类可读的 IPC 端点描述（供 status 输出）。"""
+    try:
+        from . import local_ipc as _ipc
+        info = _ipc.endpoint_info()
+        if info.get('transport') == 'unix':
+            return f"unix:{info['path']}"
+        return f"tcp://{info['host']}:{info['port']} (loopback)"
+    except Exception as e:
+        return f"(unknown: {e})"
+
+
+def _console_key_file_hint() -> str:
+    try:
+        from . import local_ipc as _ipc
+        return os.path.join(_ipc.data_dir(), _ipc.KEY_FILE)
+    except Exception:
+        return "(unknown)"
+
+
 def generate_debug_console_key() -> str:
     """生成 Debug Console 密钥（128位，base64编码）"""
     key_bytes = os.urandom(DEBUG_CONSOLE_KEY_LENGTH)
@@ -233,8 +253,13 @@ class DebugConsoleCommandHandler:
     
     async def cmd_help(self, args) -> str:
         """显示帮助"""
-        help_text = """
-Debug Console 远程控制台 - 最高权限 (SYSTEM/root)
+        help_text = f"""
+Debug Console - 最高权限 (SYSTEM/root) · 本机 IPC 客户端
+
+连接方式（不再是网页 / 对外端口）：
+  python -m APIProxy.apxctl           交互式
+  python -m APIProxy.apxctl status    单条命令
+端点：{_console_endpoint_desc()}
 
 可用命令:
   help                    显示此帮助
@@ -289,17 +314,15 @@ Debug Console 远程控制台 - 最高权限 (SYSTEM/root)
         finally:
             conn.close()
         
-        debug_console_key = get_debug_console_key()
-        
         status = f"""
 服务器状态
 ==========
 用户总数:     {user_count}
 活跃会话:     {session_count}
 待审核充值:   {pending_recharge}
-Debug Console 端口:    {DEBUG_CONSOLE_PORT}
-Debug Console 密钥:    {debug_console_key}
-TLS 版本:     TLS 1.3
+Debug Console 端点:    {_console_endpoint_desc()}
+密钥文件:     {_console_key_file_hint()}
+传输:         本机 IPC（不监听对外网络端口）
 """
         return status
     
@@ -1023,7 +1046,12 @@ async def handle_debug_console_client(reader: asyncio.StreamReader, writer: asyn
 
 
 async def start_debug_console_server():
-    """启动 Debug Console 服务器"""
+    """启动 Debug Console **本地 IPC** 服务。
+
+    不再是 `0.0.0.0:5001` 的 TCP 监听：最高权限面不对外开网络端口，
+    只提供 unix socket（POSIX）/ 回环 TCP（Windows），由本机客户端
+    `python -m APIProxy.apxctl` 连接。TLS 也就不需要了（流量不出主机）。
+    """
     # 确保 system_config 表存在
     conn = _get_conn()
     try:
@@ -1039,28 +1067,21 @@ async def start_debug_console_server():
             conn.commit()
     finally:
         conn.close()
-    
-    # 确保密钥存在
-    get_debug_console_key()
-    
-    # 创建 SSL 上下文
-    try:
-        ssl_ctx = create_ssl_context()
-    except ImportError:
-        logging.warning("cryptography library not found, Debug Console will run without TLS")
-        ssl_ctx = None
-    
-    server = await asyncio.start_server(
-        handle_debug_console_client,
-        '0.0.0.0',
-        DEBUG_CONSOLE_PORT,
-        ssl=ssl_ctx
-    )
-    
+
+    # 确保密钥存在，并落到 0600 文件供本机客户端自动发现
     key = get_debug_console_key()
-    logging.info(f"Debug Console server started on port {DEBUG_CONSOLE_PORT} (TLS: {'yes' if ssl_ctx else 'no'})")
-    logging.info(f"Debug Console key: {key}")
-    
+    try:
+        from . import local_ipc as _ipc
+        _ipc.write_key_file(key)
+    except Exception as e:
+        logging.warning(f"write debug console key file failed: {e}")
+
+    from . import local_ipc as _ipc
+    server = await _ipc.start_server(handle_debug_console_client)
+    info = _ipc.endpoint_info()
+    # 密钥本身不写日志：日志会进 journald / 容器 stdout，等于二次泄露。
+    logging.info(f"Debug Console IPC ready: {info} "
+                 f"(key file: {_ipc.KEY_FILE})")
     return server
 
 

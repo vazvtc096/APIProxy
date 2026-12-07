@@ -18,10 +18,11 @@
     2. 数据库强制 sqlite，落在 `data/<env>/users.db`，绝不指向 `users.db`；
     3. Redis 置空（回退本地实现），避免读写真实 Redis 的限流/会话数据；
     4. 实例锁独立（`data/<env>/.apiproxy.lock`），可与生产实例同时运行；
-    5. 端口默认 5002（testing 5099）。注意不能取 5001：Debug Console 在
-       debug_console.py 里把 DEBUG_CONSOLE_PORT 硬编码成 5001 且绑 0.0.0.0，
-       同端口会与主服务重叠监听（Windows 上 0.0.0.0 与 127.0.0.1 可并存，
-       结果是同一个端口上两个服务抢请求）；
+    5. 端口默认 5002（testing 5099）。不能取 5001：Debug Console 历史上在
+       debug_console.py 里把端口硬编码成 5001 且绑 0.0.0.0，同端口会与主服务
+       重叠监听（Windows 上 0.0.0.0 与 127.0.0.1 可并存，结果是同一个端口上
+       两个服务抢请求）。现在 Console 已改为本机 IPC（unix socket / 回环 TCP，
+       不再对外监听），但 5001 仍按保留端口处理，避免与旧部署冲突；
     6. 关闭集群选举与 Debug Console 常驻服务，避免组播串台/端口冲突。
 
 `verify_loaded_config()` 在 configs 导入之后再做一次硬校验：隔离环境的 DB 若
