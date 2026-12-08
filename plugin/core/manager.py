@@ -57,6 +57,37 @@ def _maybe_await(result: Any) -> Any:
     return None
 
 
+def _alias_plugin_package() -> None:
+    """让顶层 ``plugin.*`` 与 ``APIProxy.plugin.*`` 指向同一套模块对象。
+
+    ``plugin/__init__.py`` 会把项目根加进 ``sys.path``，于是同一份目录能被
+    ``import plugin`` 和 ``import APIProxy.plugin`` 两种名字各加载一次。
+    结果是两套类对象、两套 manager 单例：插件按公开文档写
+    ``from plugin.aio import ...``，它的 ``add_page`` 却挂到另一个
+    ``app=None`` 的 manager 上，表现为「插件应用尚未初始化」。
+
+    必须在 import 插件代码**之前**把顶层名字预置成 APIProxy 版本，事后改
+    模块属性没用——``from .runtime import current_plugin`` 早已绑定旧对象。
+    """
+    import importlib
+    import sys
+
+    aliases = (
+        'plugin', 'plugin.core', 'plugin.core.manager', 'plugin.core.runtime',
+        'plugin.core.info', 'plugin.core.api_impl', 'plugin.core.base',
+        'plugin.core.config', 'plugin.core.archive', 'plugin.core.exceptions',
+        'plugin.aio', 'plugin.aio.system', 'plugin.aio.pages', 'plugin.aio.info',
+        'plugin.sync', 'plugin.sync.system', 'plugin.sync.pages', 'plugin.sync.info',
+    )
+    for alias in aliases:
+        # 强制覆盖：即使顶层名字已被加载过也要换过来，否则插件代码里
+        # `from plugin.sync.pages import add_page` 拿到的仍是旧单例的视图函数。
+        try:
+            sys.modules[alias] = importlib.import_module('APIProxy.' + alias)
+        except Exception:  # pragma: no cover - 某些精简部署没有 aio/sync
+            pass
+
+
 class PluginManager:
     def __init__(self, plugins_dir: Optional[str] = None):
         self.plugins_dir = plugins_dir or os.path.join(_ROOT, "plugins")
@@ -240,6 +271,10 @@ class PluginManager:
         ok, reason = check_min_permission(manifest, permissions)
         if not ok:
             raise PluginLoadError(f"插件 {pkg.plugin_id} 拒绝加载：{reason}")
+
+        # 必须在插件代码执行前对齐双包路径，否则插件经 `plugin.*` 拿到的
+        # manager 是另一个单例，add_page 会因为 app 未设置而失败。
+        _alias_plugin_package()
 
         try:
             pkg.check_compatibility(PLUGIN_API_VERSION)

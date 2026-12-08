@@ -48,6 +48,21 @@ def _clean_plugin_features():
     features.reset_runtime_state()
 
 
+def test_top_level_plugin_aliases_share_singleton():
+    """双包路径守卫：`plugin.*` 必须与 `APIProxy.plugin.*` 是同一模块。
+
+    否则插件按公开文档写 `from plugin.aio import add_page`，加出来的路由挂在
+    另一个 app=None 的 manager 上，表现为「插件应用尚未初始化」。
+    """
+    import sys
+
+    from APIProxy.plugin.core.manager import _alias_plugin_package
+    _alias_plugin_package()
+    for name in ('plugin', 'plugin.core.manager', 'plugin.core.api_impl',
+                 'plugin.core.runtime', 'plugin.aio.pages', 'plugin.sync.pages'):
+        assert sys.modules[name] is sys.modules['APIProxy.' + name], name
+
+
 def test_load_injects_permissions_and_feature(tmp_path):
     mgr = _make_plugin(tmp_path)
     pkgs = mgr.discover()
