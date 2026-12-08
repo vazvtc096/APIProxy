@@ -28,10 +28,13 @@ oauth_bp = Blueprint('oauth', __name__)
 
 def _request_host() -> str:
     """当前请求对外的主机名（兼容反代 / 隧道）。"""
-    host = (request.headers.get('X-Forwarded-Host')
-            or request.headers.get('Host')
-            or '')
-    return host.split(',')[0].strip().split(':')[0].lower()
+    try:
+        from .. import domains
+        return domains.request_host()
+    except Exception:
+        host = (request.headers.get('X-Forwarded-Host')
+                or request.headers.get('Host') or '')
+        return host.split(',')[0].strip().split(':')[0].lower()
 
 
 def _is_same_origin(uri: str) -> bool:

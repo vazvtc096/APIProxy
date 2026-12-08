@@ -14,6 +14,7 @@ from quart import Blueprint, jsonify, request, session
 from .. import configs
 from .. import module_registry as modules
 from .. import feature_registry as features
+from .. import domains
 from ..core import _check_rate_limit
 
 logger = logging.getLogger(__name__)
@@ -217,4 +218,36 @@ async def plugin_permissions(plugin_id: str):
         'effective': perms.effective_paths() if perms else [],
         'audit': perms.audit_log()[-50:] if perms else [],
         'ui_hooks': hooks,
+    }), 200
+
+
+# ---------------------------------------------------------------------------
+# 多域访问
+# ---------------------------------------------------------------------------
+
+@module_admin_bp.route('/api/admin/domains', methods=['GET'])
+async def list_domains():
+    """域名注册表视图（签名密钥只返回是否已配置，绝不回显明文）。"""
+    guard = await _guard()
+    if guard:
+        return guard
+    return jsonify({
+        'domains': domains.status(),
+        'default': domains.DEFAULT_HOST,
+        'strict': domains.STRICT,
+    }), 200
+
+
+@module_admin_bp.route('/api/admin/domains/reload', methods=['POST'])
+async def domains_reload():
+    """从 config.yaml 重新读取域名表（证书轮换无需重启）。"""
+    guard = await _guard()
+    if guard:
+        return guard
+    domains.reload()
+    return jsonify({
+        'ok': True,
+        'domains': domains.status(),
+        'default': domains.DEFAULT_HOST,
+        'strict': domains.STRICT,
     }), 200

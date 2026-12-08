@@ -70,7 +70,18 @@ class PaymentProvider(ABC):
 
     # ---- 回调 / 返回地址 ----------------------------------------------
     def _base_url(self) -> str:
-        return str(self.cfg.get("callback_base") or "").rstrip("/")
+        """回调基址：当前域名的配置优先，渠道显式配置次之，全局兜底。
+
+        多域部署下必须按请求所属域名生成 notify_url，否则 A 域发起的支付
+        会把回调发到 B 域，验签虽然仍过但订单归属会乱。
+        """
+        domain_base = ''
+        try:
+            from ..domains import callback_base as _domain_callback_base
+            domain_base = _domain_callback_base()
+        except Exception:
+            pass
+        return (domain_base or str(self.cfg.get("callback_base") or "")).rstrip("/")
 
     def notify_url(self) -> str:
         """网关异步回调本服务的地址。"""

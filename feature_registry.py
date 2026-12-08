@@ -408,6 +408,16 @@ def _parse_selection() -> tuple[list[str], list[str]]:
                 if val:
                     raw, legacy = val, True
 
+    # 域名级功能选择：显式配置时**替代**全局表达式（用于按域收窄攻击面），
+    # 而不是叠加——叠加会让 \"!builtin.social.**\" 被全局 '**' 抵消。
+    try:
+        from . import domains as _domains
+        domain_expr = _domains.features()
+        if domain_expr:
+            raw, legacy = domain_expr, False
+    except Exception:
+        pass
+
     if raw is None or raw == '':
         return ['**'], []                      # 默认全部启用
     if isinstance(raw, (list, tuple, set)):

@@ -299,6 +299,32 @@ reload 时按源码顺序重新求值：标量 `setattr`，dict/list **原地清
 插件本身也是一个功能项 `plugin.<id>.main`，可以用同一套批量语法整体关掉——被关掉的
 插件根本不会加载、不会执行任何一行代码。
 
+### 多域访问
+
+一个进程可以同时服务多个域名，每个域名有自己的证书、签名身份和对外地址。配置见
+`config.yaml.example` 的 `domains` 块；**不配该块 = 完全保持旧的单域行为**。
+
+| 维度 | 每域可独立配置 | 生效点 |
+|---|---|---|
+| TLS | `cert` / `key` | `tls_front` 按 ClientHello 的 SNI 选证书，未知域名回退默认；证书 mtime 变化自动重载 |
+| 签名 | `jwt_secret` / `issuer` | OAuth access token 按域签发；跨域 token 无法互相使用（共用密钥时也校验 `iss`） |
+| 身份 | `webauthn.rp_id` / `origins` | Passkey 注册与验签，origin 只认服务端配置 |
+| 回调 | `callback_base` | 支付 `notify_url` / `return_url`、OIDC 回调、文档 `{{BASE_URL}}` |
+| 安全 | `hsts` / `cookie_domain` | 响应头按域覆盖；Cookie Domain 只改最终 `Set-Cookie`，不动全局配置 |
+| 裁剪 | `features` | 显式配置时替代全局功能表达式，可按域收窄攻击面 |
+| 标识 | `site_name` / `theme` | 文档宏、TOTP issuer |
+
+主机名匹配支持精确域名、别名 `aliases` 和 `*.example.com` 子域通配（不匹配根域），
+自动去端口、大小写归一。`strict: false`（默认）时未注册域名回落到 `default`；
+`strict: true` 直接 404。
+
+安全边界：`X-Forwarded-Host` 只在远端是回环/私网/Cloudflare IP 时采纳；若 `Host`
+本身已是注册域名则优先 `Host`，防止客户端自带头覆盖真实域名。直连 `tls_front`
+时伪造的域名头会被剥离，改为注入从 TLS 握手真实读到的 SNI。
+
+运维：`python -m APIProxy.apxctl domain list` / `domain reload`，或管理端
+`GET/POST /api/admin/domains[/reload]`。签名密钥不会出现在任何列表输出里。
+
 ### Debug Console 本地控制台
 
 最高权限面（等价 SYSTEM/root：改余额、删用户、封号、强停进程），因此**默认不提供

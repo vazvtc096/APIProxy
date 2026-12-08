@@ -214,9 +214,16 @@ async def waf_inspect_request(request, client_ip: str) -> Tuple[bool, str, int, 
         blocked=False 时 reason/rule_name 为空串，status=200。
     """
     # 1. Host 头校验（防 Host 注入 / 缓存投毒）
+    # 多域部署：注册过的域名自动视为合法；其余仍需命中 WAF_ALLOWED_HOSTS。
     if WAF_ALLOWED_HOSTS:
         host = (request.headers.get('Host') or '').split(':')[0].lower()
-        if host and host not in WAF_ALLOWED_HOSTS:
+        try:
+            from . import domains as _domains
+            host = _domains.request_host() or host
+            registered = _domains.match(host) is not None
+        except Exception:
+            registered = False
+        if host and host not in WAF_ALLOWED_HOSTS and not registered:
             return True, f'Invalid Host header: {host}', 403, 'bad_host'
 
     # 2. path / query / header / body 检查

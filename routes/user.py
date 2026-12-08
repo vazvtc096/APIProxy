@@ -377,7 +377,12 @@ async def setup_2fa():
         return jsonify({'error': 'Not logged in'}), 401
     from .. import twofa as _twofa
     from ..utils.qr import qr_svg
-    issuer = (configs.SITE_NAME if getattr(configs, 'SITE_NAME', None) else 'APIProxy')
+    try:
+        from .. import domains as _domains
+        issuer = _domains.site_name() or (
+            configs.SITE_NAME if getattr(configs, 'SITE_NAME', None) else 'APIProxy')
+    except Exception:
+        issuer = (configs.SITE_NAME if getattr(configs, 'SITE_NAME', None) else 'APIProxy')
     secret, uri = await asyncio.to_thread(_twofa.begin_setup, session['user'], issuer)
     if not secret:
         return jsonify({'error': uri or 'setup failed'}), 400

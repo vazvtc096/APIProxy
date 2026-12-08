@@ -12,6 +12,15 @@ _TK_EXPR = ("COALESCE(real_prompt_tokens, input_tokens)"
             " + COALESCE(real_completion_tokens, output_tokens)")
 
 
+def _domain_site_name() -> str:
+    """多域部署下文档里的站点名随当前域名变化。"""
+    try:
+        from .domains import site_name as _site_name
+        return _site_name()
+    except Exception:
+        return ''
+
+
 def _utc_today():
     """SQL 侧 DATE('now') / CURRENT_TIMESTAMP 按 UTC 归日，Python 日期轴必须同步，
     否则 UTC 0 点到本地 8 点之间（如 GMT+8 的凌晨）当天数据会落到前一天的格子里。"""
@@ -179,7 +188,7 @@ def _load_doc(slug):
     # 宏替换 {{KEY}}（如 {{BASE_URL}}，随部署域名自动变化）
     macros = {
         'BASE_URL': request.host_url.rstrip('/'),
-        'SITE_NAME': 'Cloud LLM API 代理',
+        'SITE_NAME': _domain_site_name() or 'Cloud LLM API 代理',
     }
     def _rep(m):
         return macros.get(m.group(1), m.group(0))

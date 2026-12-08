@@ -365,7 +365,13 @@ def rp_id() -> str:
     """Relying Party ID：优先配置，回退当前请求的主机名（去端口）。"""
     from . import configs
     from quart import request
-    cfg = str(getattr(configs, 'WEBAUTHN_RP_ID', '') or '').strip()
+    try:
+        from . import domains
+        cfg = domains.webauthn_rp_id()
+    except Exception:
+        cfg = ''
+    if not cfg:
+        cfg = str(getattr(configs, 'WEBAUTHN_RP_ID', '') or '').strip()
     if cfg:
         return cfg
     try:
@@ -378,6 +384,13 @@ def rp_id() -> str:
 def allowed_origins(rid: str = None) -> list:
     """允许的 origin 白名单（服务端配置，绝不从请求头推导）。"""
     from . import configs
+    try:
+        from . import domains
+        domain_origins = list(domains.webauthn_origins())
+    except Exception:
+        domain_origins = []
+    if domain_origins:
+        return domain_origins
     raw = str(getattr(configs, 'WEBAUTHN_ORIGINS', '') or '').strip()
     if raw:
         return [x.strip() for x in raw.split(',') if x.strip()]

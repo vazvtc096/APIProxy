@@ -187,17 +187,25 @@ def categorize_scopes(scope_str) -> list:
 
 # ---------- 密钥与基础工具 ----------
 def _secret() -> str:
-    """返回显式配置的 OAuth JWT 签名密钥。
+    """返回当前域名的 OAuth JWT 签名密钥。
 
-    fail-closed：未配置 OAUTH_JWT_SECRET 时拒绝签发/验签令牌，
-    绝不使用 SESSION_SECRET 或不安全默认值兜底，避免静默降级为弱签名。
+    多域部署时每个站点可配置独立 ``jwt_secret``；未配置的域名沿用全局
+    ``OAUTH_JWT_SECRET``。fail-closed：两者都为空时拒绝签发/验签令牌，
+    绝不使用 SESSION_SECRET 或不安全默认值兜底。
     """
-    if not OAUTH_JWT_SECRET:
+    secret = ''
+    try:
+        from . import domains as _domains
+        secret = _domains.signing_secret()
+    except Exception:
+        pass
+    secret = secret or OAUTH_JWT_SECRET
+    if not secret:
         raise RuntimeError(
             "OAUTH_JWT_SECRET is not configured. Refusing to sign/verify OAuth tokens (fail-closed). "
             "Set OAUTH_JWT_SECRET in .env, e.g. python -c \"import secrets; print(secrets.token_hex(32))\""
         )
-    return OAUTH_JWT_SECRET
+    return secret
 
 
 def _gen_client_id() -> str:
@@ -277,8 +285,13 @@ def sign_access_token(client_id: str, user_uid, user_name, scope: str,
     now = int(time.time())
     jti = _gen_jti()
     sub = user_uid or client_id
+    try:
+        from . import domains as _domains
+        iss = _domains.issuer() or 'APIProxy'
+    except Exception:
+        iss = 'APIProxy'
     payload = {
-        'iss': 'APIProxy',
+        'iss': iss,
         'sub': sub,
         'aud': client_id,
         'exp': now + ttl,
@@ -294,11 +307,41 @@ def sign_access_token(client_id: str, user_uid, user_name, scope: str,
 
 
 def decode_access_token(token: str):
-    """解码并验签 access token，失败返回 None。"""
+    """解码并验签 access token，失败返回 None。
+
+    多域场景两道隔离：
+      1. 优先用当前域密钥验签；失败再试全局密钥（兼容旧 token）。
+      2. 当前域配了 issuer 时，带 URL 形式 iss 的 token 必须属于本域，
+         否则即使共用同一把密钥也不能跨域使用。
+    """
+    payload = None
+    secrets = []
     try:
-        return jwt.decode(token, _secret(), algorithms=[ALG], options={'verify_aud': False})
+        from . import domains as _domains
+        for s in (_domains.signing_secret(), OAUTH_JWT_SECRET):
+            if s and s not in secrets:
+                secrets.append(s)
     except Exception:
+        secrets = [OAUTH_JWT_SECRET] if OAUTH_JWT_SECRET else []
+    for secret in secrets:
+        try:
+            payload = jwt.decode(token, secret, algorithms=[ALG],
+                                 options={'verify_aud': False})
+            break
+        except Exception:
+            continue
+    if not payload:
         return None
+    try:
+        from . import domains as _domains
+        own = _domains.issuer()
+        seen = str(payload.get('iss') or '')
+        # 历史 token 的 iss 是 'APIProxy'，放行；URL 形式才做跨域校验
+        if own and seen.startswith(('http://', 'https://')) and seen != own:
+            return None
+    except Exception:
+        pass
+    return payload
 
 
 # ---------- 客户端查询 ----------

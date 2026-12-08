@@ -52,7 +52,12 @@ def _verify_tls() -> bool:
 
 
 def callback_url_for(provider_id: str) -> str:
-    base = (getattr(configs, 'BASEURL', '') or '').rstrip('/')
+    try:
+        from .domains import public_base as _public_base
+        base = _public_base()
+    except Exception:
+        base = ''
+    base = base or (getattr(configs, 'BASEURL', '') or '').rstrip('/')
     return f"{base}/oidc/callback/{provider_id}"
 
 

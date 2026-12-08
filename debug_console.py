@@ -233,6 +233,7 @@ class DebugConsoleCommandHandler:
             'module': self.cmd_module,
             'config': self.cmd_config,
             'feature': self.cmd_feature,
+            'domain': self.cmd_domain,
             'permission': self.cmd_permission,
         }
     
@@ -297,6 +298,8 @@ Debug Console - 最高权限 (SYSTEM/root) · 本机 IPC 客户端
   feature list [module]   列出细粒度功能项（*启用 L基础）
   feature enable <pattern>  批量启用（builtin.social.** / plugin.foo.**）
   feature disable <pattern> 批量禁用（空模块会自动卸载）
+  domain list             查看多域注册表（证书 / 签名 / 回调）
+  domain reload           重新读取域名表（证书轮换免重启）
   permission list         查看可用权限目录
   permission list <plugin> 查看某插件的实际授权
   exit / quit             退出连接
@@ -446,6 +449,31 @@ Debug Console 端点:    {_console_endpoint_desc()}
                     % (len(hot), ', '.join(hot), len(static), ', '.join(static)))
 
         return '用法：config reload [--force-env] | config keys\n'
+
+    async def cmd_domain(self, args) -> str:
+        """domain list | domain reload — 多域注册表（本机 IPC 专用）。"""
+        from . import domains as _domains
+
+        sub = (args[0].lower() if args else 'list')
+        if sub in ('reload', 'refresh'):
+            _domains.reload()
+            return (f'域名表已重载：{len(_domains.status())} 项，'
+                    f'默认 {_domains.DEFAULT_HOST}，strict={_domains.STRICT}\n')
+
+        if sub in ('list', 'ls', 'status'):
+            rows = _domains.status()
+            lines = [f'域名注册表（{len(rows)}，默认 {_domains.DEFAULT_HOST}）：', '=' * 58]
+            for d in rows:
+                lines.append(f"{d['host']:<28} aliases={','.join(d['aliases']) or '-'}")
+                lines.append(f"  cert={d['cert'] or '(默认)'}  issuer={d['issuer'] or '-'}")
+                lines.append(f"  callback={d['callback_base'] or '(全局)'}  "
+                             f"jwt_secret={'已配置' if d['jwt_secret_set'] else '(全局)'}")
+                if d['features']:
+                    lines.append(f"  features={d['features']}")
+            lines.append(f"strict={_domains.STRICT}")
+            return '\n'.join(lines) + '\n'
+
+        return '用法：domain list | domain reload\n'
 
     async def cmd_feature(self, args) -> str:
         """feature list [module] | feature enable|disable <pattern>

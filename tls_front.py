@@ -110,6 +110,9 @@ STRIP_PREFIXES = (
     b"cf-ja3", b"cf-ja4", b"cf-bot-score", b"cf-verified-bot", b"cf-ipcountry",
     b"cf-connecting-ip",
     b"x-forwarded-for", b"x-real-ip", b"proxy-connection", b"keep-alive",
+    # 域名上下文只能由本代理根据 TLS SNI 注入，客户端自带的一律剥掉，
+    # 否则可伪造回调基址 / OAuth issuer / WebAuthn origin。
+    b"x-forwarded-host", b"x-apx-sni", b"x-apx-domain",
 )
 
 _stats_lock = threading.Lock()
@@ -121,28 +124,61 @@ def _bump(key, n=1):
         _stats[key] += n
 
 
-# TLS 上下文单例：创建 + load_cert_chain 约 7.6ms/次，绝不能每连接重建。
-# 用证书 mtime 做失效判定：证书轮换（替换文件）后，下一次连接自动重载，无需重启。
+# TLS 上下文缓存：创建 + load_cert_chain 约 7.6ms/次，绝不能每连接重建。
+# 按 (cert, key) 分别缓存——多域部署每个域名一份上下文；用证书 mtime 做失效
+# 判定，证书轮换（替换文件）后下一次握手自动重载，无需重启。
 _ctx_lock = threading.Lock()
-_ctx_cache = None
-_ctx_mtime = None
+_ctx_cache: dict[tuple[str, str], tuple] = {}
 
 
-def _get_ssl_context():
-    global _ctx_cache, _ctx_mtime
+def _resolve_path(path: str) -> str:
+    """相对路径按项目根目录解析（配置里常写 certs/xxx.crt）。"""
+    if not os.path.isabs(path) and not os.path.exists(path):
+        return os.path.join(BASE_DIR, path)
+    return path
+
+
+def _get_ssl_context(cert_file: str | None = None, key_file: str | None = None):
+    cert_file = _resolve_path(cert_file or CERT_FILE)
+    key_file = _resolve_path(key_file or KEY_FILE)
     try:
-        m = max(os.path.getmtime(CERT_FILE), os.path.getmtime(KEY_FILE))
+        m = max(os.path.getmtime(cert_file), os.path.getmtime(key_file))
     except OSError:
         m = None
+    ck = (cert_file, key_file)
     with _ctx_lock:
-        if _ctx_cache is not None and m == _ctx_mtime:
-            return _ctx_cache
+        hit = _ctx_cache.get(ck)
+        if hit is not None and hit[0] == m:
+            return hit[1]
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.set_alpn_protocols(["http/1.1"])
-        ctx.load_cert_chain(CERT_FILE, KEY_FILE)
-        _ctx_cache, _ctx_mtime = ctx, m
+        ctx.load_cert_chain(cert_file, key_file)
+        _ctx_cache[ck] = (m, ctx)
         return ctx
+
+
+def _context_for_sni(sni: str):
+    """按 SNI 选域名证书。未知域名回退默认证书（不影响旧部署）。"""
+    try:
+        from APIProxy import domains as _domains   # python -m APIProxy.tls_front / 测试
+    except ImportError:
+        try:
+            import domains as _domains             # 独立脚本模式（同目录）
+        except Exception:
+            _domains = None
+    if _domains is None:
+        return _get_ssl_context()
+    try:
+        cert, key = _domains.cert_for_sni(sni)
+        cert, key = _resolve_path(cert), _resolve_path(key)
+        if not (os.path.exists(cert) and os.path.exists(key)):
+            raise FileNotFoundError(f'{cert} / {key}')
+    except Exception as e:
+        if sni:
+            print(f'[tls_front] SNI {sni!r} 证书不可用（{e}），回退默认证书', flush=True)
+        cert, key = CERT_FILE, KEY_FILE
+    return _get_ssl_context(cert, key)
 
 
 def _normalize_ip(peer_ip: str) -> str:
@@ -327,7 +363,8 @@ def _send_simple(sock, status, reason, extra=b""):
         pass
 
 
-def _rewrite_request_head(head: bytes, ja3_str: str, ja3_hash: str, peer_ip: str) -> bytes:
+def _rewrite_request_head(head: bytes, ja3_str: str, ja3_hash: str, peer_ip: str,
+                          sni: str = '') -> bytes:
     """剥离伪造头 + 注入真实指纹头。"""
     lines = head.split(b"\r\n")
     kept = [lines[0]]
@@ -344,6 +381,11 @@ def _rewrite_request_head(head: bytes, ja3_str: str, ja3_hash: str, peer_ip: str
     kept.append(b"X-Forwarded-For: " + peer_ip.encode())
     kept.append(b"X-Real-IP: " + peer_ip.encode())
     kept.append(b"X-TLS-Front: 1")
+    # SNI 是本代理从 ClientHello 真实读到的，比客户端可自造的 X-Forwarded-Host
+    # 可靠。应用侧据此选域名配置（回调基址 / 签名密钥 / WebAuthn 等）。
+    if sni:
+        kept.append(b"X-APX-SNI: " + sni.encode('ascii', 'replace'))
+        kept.append(b"X-Forwarded-Host: " + sni.encode('ascii', 'replace'))
     return b"\r\n".join(kept) + b"\r\n\r\n"
 
 
@@ -380,9 +422,10 @@ def _forward_request_body(buf: ConnBuf, head: bytes, backend_sock) -> None:
         buf.read_exact(clen, lambda d: backend_sock.sendall(d))
 
 
-def _proxy_request(csock, cbuf: ConnBuf, head: bytes, ja3_str: str, ja3_hash: str, peer_ip: str):
+def _proxy_request(csock, cbuf: ConnBuf, head: bytes, ja3_str: str, ja3_hash: str,
+                   peer_ip: str, sni: str = ''):
     """转发单个请求并透传响应（读至后端 EOF）。"""
-    new_head = _rewrite_request_head(head, ja3_str, ja3_hash, peer_ip)
+    new_head = _rewrite_request_head(head, ja3_str, ja3_hash, peer_ip, sni)
     bsock = socket.create_connection((BACKEND_HOST, BACKEND_PORT), timeout=BACKEND_TIMEOUT)
     try:
         bsock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -463,7 +506,7 @@ def handle_conn(sock: socket.socket, addr):
         ja3_str, ja3_hash, sni = parsed
 
         sock.settimeout(IDLE_TIMEOUT)
-        tls_sock = _get_ssl_context().wrap_socket(sock, server_side=True)
+        tls_sock = _context_for_sni(sni).wrap_socket(sock, server_side=True)
         cbuf = ConnBuf(tls_sock)
 
         while True:
@@ -482,7 +525,8 @@ def handle_conn(sock: socket.socket, addr):
                 _send_simple(tls_sock, 501, "WebSocket upgrade not supported by tls_front")
                 return
             try:
-                status_line = _proxy_request(tls_sock, cbuf, head, ja3_str, ja3_hash, peer_ip)
+                status_line = _proxy_request(tls_sock, cbuf, head, ja3_str, ja3_hash,
+                                             peer_ip, sni)
                 print(f"[tls_front] {peer_ip} {req_line} -> {status_line.decode('latin-1', 'replace')[:60]}"
                       f"  ja3={ja3_hash[:12]}{' sni=' + sni if sni else ''}", flush=True)
             except (ConnectionError, socket.timeout) as e:

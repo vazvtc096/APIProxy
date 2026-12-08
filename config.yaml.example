@@ -677,3 +677,43 @@ ENABLED_FEATURES: "**"
 # 少数启动期固化的项（DB 连接串、监听地址、密钥、挂载点、集群 socket）改了
 # 只会报 "needs_restart"，不会假装生效。`config keys` 可查完整清单。
 # ----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# 多域访问（一个进程服务多个域名）
+#
+# 每个站点可独立配置：TLS 证书/私钥（按 SNI 选择）、OAuth/JWT 签名密钥与
+# issuer、WebAuthn RP ID / origin、支付回调基址、站点名、HSTS、Cookie Domain、
+# 功能选择表达式。未列出的字段沿用全局配置，所以**不配此块 = 旧行为**。
+#
+# strict=false: 未注册域名回落到 default（默认，保证升级不炸）
+# strict=true : 未注册域名直接 404
+#
+# jwt_secret 留空 = 用全局 OAUTH_JWT_SECRET；配置了则本域独立签名，
+# 跨域 token 无法互相使用（issuer 也是隔离维度）。切勿把真实密钥写进模板。
+# ----------------------------------------------------------------------------
+domains:
+  default: api.example.com
+  strict: false
+  sites:
+    - host: api.example.com
+      aliases: [www.example.com]
+      cert: certs/server.crt
+      key: certs/server.key
+      scheme: https
+      callback_base: https://api.example.com
+      site_name: APIProxy
+      issuer: https://api.example.com
+      jwt_secret: ""
+      webauthn:
+        rp_id: api.example.com
+        origins: [https://api.example.com]
+      hsts:
+        enabled: true
+        max_age: 31536000
+        include_subdomains: true
+        preload: false
+      cookie_domain: ""
+      features: "**"
+    # 泛域名站点：匹配任意子域（不匹配根域）
+    # - host: "*.example.com"
+    #   cert: certs/wildcard.crt
+    #   key: certs/wildcard.key

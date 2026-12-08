@@ -908,6 +908,22 @@ def register_middleware(app):
     _ipa_mod.register_routes(app)
 
     @app.before_request
+    async def _domain_gate():
+        """域名解析必须最先：后续 CSRF / WAF / 回调 / 签名都依赖它。
+
+        strict 模式下未注册域名直接 404；默认模式落到配置里的默认域名，
+        保证既有单域部署不受影响。
+        """
+        try:
+            from .. import domains as _domains
+            _d, ok = _domains.resolve_request()
+            if not ok:
+                return jsonify({'error': 'Unknown domain'}), 404
+        except Exception as e:  # pragma: no cover - 门禁自身故障不应阻断业务
+            logger.debug(f'[domains] gate failed: {e}')
+        return None
+
+    @app.before_request
     async def _kill_switch_gate():
         """全局熔断开关（kill switch）：应急止血，必须最先执行。
 
@@ -1203,7 +1219,7 @@ def register_middleware(app):
         referer = request.headers.get('Referer')
         # 兼容反向代理 / Cloudflare 隧道：代理会把客户端原始 Host 放在 X-Forwarded-Host，
         # 否则经隧道访问时浏览器 Origin（公网域名）与服务内部 Host 不一致会误判 CSRF 而 403。
-        host = request.headers.get('X-Forwarded-Host', request.headers.get('Host', '')).split(':')[0]
+        host = getattr(g, 'apx_request_host', '') or request.headers.get('Host', '').split(':')[0]
 
         if not origin and not referer:
             return jsonify({'error': 'CSRF detected: missing token and missing origin/referer'}), 403
@@ -1280,11 +1296,22 @@ def register_middleware(app):
         # 否则任何人加个头就能污染 HSTS 策略。
         hsts_active = HSTS_ENABLED if HSTS_ENABLED is not None else (
             SSL_ENABLED or _request_is_https())
+        max_age, include_sub, preload = HSTS_MAX_AGE, HSTS_INCLUDE_SUBDOMAINS, HSTS_PRELOAD
+        try:
+            from .. import domains as _domains
+            dh = _domains.hsts()
+            if 'enabled' in dh:
+                hsts_active = bool(dh['enabled'])
+            max_age = int(dh.get('max_age', max_age))
+            include_sub = bool(dh.get('include_subdomains', include_sub))
+            preload = bool(dh.get('preload', preload))
+        except Exception:
+            pass
         if hsts_active:
-            hsts_parts = [f'max-age={HSTS_MAX_AGE}']
-            if HSTS_INCLUDE_SUBDOMAINS:
+            hsts_parts = [f'max-age={max_age}']
+            if include_sub:
                 hsts_parts.append('includeSubDomains')
-            if HSTS_PRELOAD:
+            if preload:
                 hsts_parts.append('preload')
             response.headers['Strict-Transport-Security'] = '; '.join(hsts_parts)
         response.headers.pop('Server', None)
@@ -1602,6 +1629,28 @@ def register_middleware(app):
                 session.modified = False
             except Exception:
                 pass
+        return response
+
+    @app.after_request
+    async def _domain_cookie_scope(response):
+        """域名级 Cookie Domain（仅显式配置时生效）。
+
+        不直接改 ``SESSION_COOKIE_DOMAIN`` 全局配置：多域进程里它是共享状态，
+        按请求改写会让并发请求互相串域名。这里只改最终响应里的 Set-Cookie。
+        """
+        try:
+            from .. import domains as _domains
+            cd = _domains.cookie_domain()
+            cookies = response.headers.getlist('Set-Cookie')
+            if cd and cookies:
+                response.headers.remove('Set-Cookie')
+                for c in cookies:
+                    if re.match(r'(?i)(session|apx_locale)=', c):
+                        c = re.sub(r'(?i);\s*Domain=[^;]*', '', c)
+                        c = c.rstrip('; ') + f'; Domain={cd}'
+                    response.headers.add('Set-Cookie', c)
+        except Exception as e:
+            logger.debug(f'[domains] cookie scope failed: {e}')
         return response
 
     @app.before_serving
