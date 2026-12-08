@@ -191,6 +191,114 @@ curl http://localhost:5000/metrics
 
 实现 RFC 6749 授权码模式 + PKCE（RFC 7636）、客户端凭证模式、设备授权流（RFC 8628），以及刷新令牌、吊销（RFC 7009）、内省（RFC 7662）、动态客户端注册（RFC 7591）。access token 为 HS256 JWT（无状态校验），refresh token 为不透明随机串并落库。详见 [`docs/OAUTH_GUIDE.md`](docs/OAUTH_GUIDE.md)。
 
+### 选择性模块加载与热重载
+
+单体最容易失控的地方是「所有功能永远都在」：只对外提供 LLM 网关的部署，也照样加载
+社交、充值、OAuth 授权服务器的全部代码与路由。代价是启动时间、内存和攻击面，而这三
+样都不会因为「用不到」自动减少。
+
+`module_registry.py` 把功能切成 17 个互相独立、可整体开关的模块，提供三层能力：
+
+| 层级 | 触发 | 效果 |
+|---|---|---|
+| **冷加载** | 启动时 `ENABLED_MODULES` | 未启用的模块**连 import 都不发生**：蓝图不注册、路由不存在、后台线程不启动 |
+| **热启停** | `apxctl module disable <name>` | 摘路由 + 停服务，下一个请求即 404；状态落 DB，重启后保持 |
+| **热重载** | `apxctl module reload <name>` | 摘路由 → 清 `sys.modules` → 重新 import → 重新注册，改完代码不用重启进程 |
+
+```bash
+ENABLED_MODULES="proxy,billing"        # 白名单（依赖自动补齐：proxy → user → auth → core）
+ENABLED_MODULES="!social, !oauth"      # 黑名单：在默认集合上减掉
+ENABLED_MODULES="* !console"           # 混合
+```
+
+```bash
+python -m APIProxy.apxctl module list          # 看启用状态
+python -m APIProxy.apxctl module disable social
+python -m APIProxy.apxctl module reload proxy
+```
+
+三个设计取舍值得说明：
+
+- **门禁按 endpoint 判定**，不是按路径前缀猜。被禁用模块的请求在业务中间件之前就被
+  `abort(404)`，返回结果与「路由根本不存在」完全一致——不给攻击面留探测反馈。
+- **`core` / `auth` 锁定**：页面骨架、会话、健康探针是其它一切的前提，关掉它们等于
+  把服务变成一堆 404。禁用被依赖的模块会**级联禁用**依赖者，而不是留下半死的组合。
+- **模块开关没挂在 `admin` 模块上**：否则关掉 admin 就再也没法开回来。管理端点是
+  一个不属于任何模块的独立蓝图，永远可达。
+
+配置同样可以热重载：
+
+```bash
+python -m APIProxy.apxctl config reload     # 重读 config.yaml / .env
+python -m APIProxy.apxctl config keys       # 哪些能热改、哪些必须重启
+```
+
+做法是用 `ast` 解析 `configs.py` 自身，把所有顶层 `NAME = <纯表达式>` 的右侧源码记下来，
+reload 时按源码顺序重新求值：标量 `setattr`，dict/list **原地清空并更新**（否则在 import
+期持有该字典引用的模块会永远读到旧值）。命令式逻辑（如 `BASEURL` 回落到第一个上游）单独
+放在 `_post_process()` 里，跟在重算之后。
+
+诚实的边界：DB 连接串、监听地址、密钥、挂载点、集群 socket 这些在启动期就固化了的项，
+改了只会报 `needs_restart`，进程内值**保持不变**——宁可让人重启，也不制造「app 还在旧
+端口监听、配置里已经写了新端口」的分裂状态。
+
+#### 功能路径与批量选择
+
+模块下面还能再细分到「功能」：`builtin.social.redpacket` 关掉红包，私信照常工作。
+每项功能有自己的 `detail` 说明，可通过 `apxctl feature list social` 查看。
+
+| 写法 | 含义 |
+|---|---|
+| `builtin.proxy.chat` | 精确一项 |
+| `builtin.proxy.*` | 该模块所有直接子项 |
+| `builtin.proxy.**` | 该模块所有子项及更深层级 |
+| `*.*` | 所有 domain 下的所有 module（两层） |
+| `**` | 全部（默认） |
+| `!builtin.social.**` | 排除（反向优先） |
+
+`a.*.b` 这类「中间通配」是**非法**的，会明确报错而不是静默匹配错东西。配置写在
+`ENABLED_FEATURES`，运行时用 `apxctl feature enable|disable <pattern>` 改，状态落 DB。
+
+某个模块下**没有任何功能启用**时，会被整体卸载：蓝图摘除、`sys.modules` 清理、
+后台服务停止——不留空壳占内存。
+
+#### 插件权限
+
+插件不继承应用的全部权限。授权写在 `plugins.json`（见 `plugins.json.example`）：
+
+```json
+{
+  "myplugin": {
+    "permissions": [
+      "ui.page.wrap",
+      "ui.fragment.inject",
+      "system.fs.file.read[Space=/123]",
+      "system.fs.file.write[Space=/123]"
+    ]
+  }
+}
+```
+
+* **分层路径**：`system.fs.file.read`，`*` 匹配一层、`**` 递归，规则和上面一致。
+* **Space 隔离**：`Space=/123` 只允许访问 `data/plugin/<plugin_id>/workspace/123/`，
+  默认 `/` = 整个 workspace。路径用 `realpath + commonpath` 校验，`..` 逃逸直接拒绝。
+* **硬禁区**：`system.cmd.*`、`system.shell.*`、`system.process.*`、`system.config.*`、
+  `system.code.exec` 一律不给。加载前还会 AST 扫描插件源码，`subprocess`/`os.system`/
+  `eval`/`exec`/`ctypes`/写 `config.yaml` 一律拒绝加载——装插件不等于交出整机权限。
+* **最小权限**：插件 `plugin.json` 里的 `requirment.min_permission`（也兼容正确拼写
+  `requirement`）声明加载门槛，授予不满足时**直接拒绝加载**。
+* **插件自查**：`self.permissions.has/list/require()` 获取已有权限；`self.fs.read/write/
+  list_dir()` 是受 Space 约束的文件门面；`self.ui.wrap/inject/install_template()` 是
+  修改页面的唯一合法通道。
+* **页面不改源码**：插件只能包装**已渲染的 HTML 响应**（或注册内存模板片段），
+  碰不到 `templates/`。包装器异常只跳过该 hook，绝不让页面 500；插件卸载时 hook
+  与模板一并清理。
+* **审计**：每次权限检查（含拒绝）都记入插件审计日志，管理端
+  `GET /api/admin/plugins/<id>/permissions` 可查看授权、生效能力与近期审计。
+
+插件本身也是一个功能项 `plugin.<id>.main`，可以用同一套批量语法整体关掉——被关掉的
+插件根本不会加载、不会执行任何一行代码。
+
 ### Debug Console 本地控制台
 
 最高权限面（等价 SYSTEM/root：改余额、删用户、封号、强停进程），因此**默认不提供

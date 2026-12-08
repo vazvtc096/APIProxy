@@ -207,6 +207,40 @@ class PluginManager:
         if pkg.plugin_id in self._instances:
             raise PluginLoadError(f"插件 {pkg.plugin_id} 已加载，请先卸载")
 
+        # ---- 安全门禁（在 import 任何插件代码之前）----
+        # 顺序很重要：先查功能开关，再静态扫描源码，最后校验权限；
+        # 任何一步失败都不执行插件代码。
+        from ... import feature_registry as _fr
+        _feature_path = f"plugin.{pkg.plugin_id}.main"
+        if not _fr.is_feature_enabled(_feature_path):
+            raise PluginLoadError(
+                f"插件 {pkg.plugin_id} 的功能 {_feature_path} 已被禁用")
+
+        from ...plugin_permissions import (
+            scan_plugin_source, grants_from_config, PermissionSet,
+            check_min_permission, PermissionDenied,
+        )
+        ok, reason = scan_plugin_source(pkg)
+        if not ok:
+            raise PluginLoadError(f"插件 {pkg.plugin_id} 安全扫描未通过：{reason}")
+
+        manifest = pkg.manifest
+        admin_cfg = self._configs.get(pkg.plugin_id, {})
+        perm_values = admin_cfg.get('permissions')
+        if perm_values is None:
+            # 清单里的 permissions 只是「申请」；管理员没显式授予时按申请给，
+            # 硬禁区仍会被 parse_permission 拒绝。
+            perm_values = manifest.get('permissions') or []
+        try:
+            grants = grants_from_config(perm_values)
+        except PermissionDenied as e:
+            raise PluginLoadError(f"插件 {pkg.plugin_id} 权限声明非法：{e}")
+        permissions = PermissionSet(pkg.plugin_id, grants)
+
+        ok, reason = check_min_permission(manifest, permissions)
+        if not ok:
+            raise PluginLoadError(f"插件 {pkg.plugin_id} 拒绝加载：{reason}")
+
         try:
             pkg.check_compatibility(PLUGIN_API_VERSION)
             module = pkg.import_module()
@@ -263,9 +297,27 @@ class PluginManager:
         )
 
         # ---- 注入上下文并调用 on_load（同步 / 异步均可）----
+        from ...plugin_permissions import PluginFS
+        from ...plugin_ui import PluginUI
         instance._manager = self
         instance._meta = meta
         instance._package = pkg
+        # 权限化 API：插件只能通过这三条通道访问文件 / 页面 / 权限清单
+        instance._permissions = permissions
+        instance._fs = PluginFS(permissions)
+        instance._ui = PluginUI(pkg.plugin_id, permissions)
+        meta.permission_grants = permissions.list()
+
+        # 插件本身也是「功能项」，纳入统一的选择/审计体系
+        try:
+            from ...feature_registry import FeatureSpec
+            _fr.register_feature(
+                FeatureSpec(path=_feature_path, title=pname,
+                            detail=description or '插件主功能',
+                            plugin_id=pkg.plugin_id),
+                replace=True)
+        except Exception as e:  # pragma: no cover
+            logger.warning("注册插件功能 %s 失败：%s", _feature_path, e)
         instance.name = pname
         token = current_plugin.set(meta)
         try:
@@ -289,6 +341,25 @@ class PluginManager:
         return instance
 
     @staticmethod
+    def _is_plugin_class(obj) -> bool:
+        """判断一个类是否是插件主类。
+
+        历史遗留：包仓库根目录存在顶层 ``plugin/``，而运行时实际加载的是
+        ``APIProxy.plugin``。插件作者按文档写 ``from plugin.aio import ...``
+        拿到的是**另一个类对象**，`issubclass(x, _Plugin)` 恒为 False——结果是
+        所有插件都在「包内未定义 Plugin 子类」处被拒，插件系统从来没真正跑起来。
+        用 duck typing 兜底：有 ``on_load`` 生命周期且有 ``name`` 就算插件类。
+        """
+        if not isinstance(obj, type):
+            return False
+        try:
+            if issubclass(obj, _Plugin):
+                return obj is not _Plugin
+        except TypeError:
+            pass
+        return hasattr(obj, 'on_load') and hasattr(obj, 'name')
+
+    @staticmethod
     def _find_plugin_class(module) -> Optional[type]:
         """从入口模块里挑出插件主类。
 
@@ -296,12 +367,11 @@ class PluginManager:
         优先定义的 Plugin 子类；定义了 name 的类排在没有 name 的前面。
         """
         entry = getattr(module, "plugin_class", None) or getattr(module, "entry", None)
-        if isinstance(entry, type) and issubclass(entry, _Plugin):
+        if PluginManager._is_plugin_class(entry):
             return entry
         candidates = [
             (n, o) for n, o in vars(module).items()
-            if isinstance(o, type) and issubclass(o, _Plugin)
-            and o not in (_Plugin,)
+            if PluginManager._is_plugin_class(o)
         ]
         if not candidates:
             return None
@@ -339,6 +409,17 @@ class PluginManager:
             logger.exception("插件 %s 卸载时出错：%s", pid, e)
 
         _registry.unregister(pid)
+        # 插件的页面包装器与内存模板必须一起清掉，否则卸载后仍能改页面
+        try:
+            from ...plugin_ui import unregister_plugin_ui
+            unregister_plugin_ui(pid)
+        except Exception as e:  # pragma: no cover
+            logger.warning("清理插件 %s 的 UI hook 失败：%s", pid, e)
+        try:
+            from ...feature_registry import unregister_feature
+            unregister_feature(f'plugin.{pid}.main')
+        except Exception:  # pragma: no cover
+            pass
         if purge and pkg is not None:
             pkg.purge_modules()
         logger.info("插件已卸载：%s", pid)

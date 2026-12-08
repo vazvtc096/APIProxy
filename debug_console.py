@@ -230,6 +230,10 @@ class DebugConsoleCommandHandler:
             'quit': self.cmd_exit,
             'force_stop': self.cmd_force_stop,
             'restart': self.cmd_restart,
+            'module': self.cmd_module,
+            'config': self.cmd_config,
+            'feature': self.cmd_feature,
+            'permission': self.cmd_permission,
         }
     
     async def handle(self, command: str) -> str:
@@ -284,6 +288,17 @@ Debug Console - 最高权限 (SYSTEM/root) · 本机 IPC 客户端
   cleanup                 清理过期会话
   force_stop confirm      强制结束服务进程（跳过优雅停机，会截断在途请求）
   restart confirm         强制重启（以相同参数重新拉起，会截断在途请求）
+  module list             列出功能模块与启用状态
+  module enable <name>    运行时启用模块（挂路由 + 起后台服务）
+  module disable <name>   运行时禁用模块（摘路由 + 停服务，级联禁用依赖者）
+  module reload <name>    热重载某模块（改完代码不用重启进程）
+  config reload           重新读取 config.yaml / .env 并热应用
+  config keys             查看哪些配置可热改、哪些需重启
+  feature list [module]   列出细粒度功能项（*启用 L基础）
+  feature enable <pattern>  批量启用（builtin.social.** / plugin.foo.**）
+  feature disable <pattern> 批量禁用（空模块会自动卸载）
+  permission list         查看可用权限目录
+  permission list <plugin> 查看某插件的实际授权
   exit / quit             退出连接
 
 示例:
@@ -325,7 +340,201 @@ Debug Console 端点:    {_console_endpoint_desc()}
 传输:         本机 IPC（不监听对外网络端口）
 """
         return status
-    
+
+    # ---------- 模块与配置（运行时）----------
+    @staticmethod
+    async def _in_app_loop(fn, timeout: float = 30.0):
+        """把可能改路由的操作投递到 app 的事件循环执行。
+
+        Debug Console 的命令处理器跑在自己的事件循环线程里，而启用/禁用模块
+        要改 `app.url_map`——Werkzeug 的匹配器不是线程安全的。若当前已经在
+        app 的循环里（例如未来从 HTTP 端点复用），直接执行，避免自投递死锁。
+        """
+        from . import module_registry as _mods
+        target = _mods.main_loop()
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if target is None or target.is_closed() or target is running:
+            return fn()
+
+        async def _call():
+            return fn()
+
+        cfut = asyncio.run_coroutine_threadsafe(_call(), target)
+        return await asyncio.wait_for(asyncio.wrap_future(cfut), timeout)
+
+    async def cmd_module(self, args) -> str:
+        """module list | module enable <name> | module disable <name> | module reload <name>"""
+        from . import module_registry as _mods
+
+        sub = (args[0].lower() if args else 'list')
+        if sub in ('list', 'ls', 'status'):
+            active = _mods.enabled_names()
+            lines = ['模块状态（* = 启用，L = 核心锁定）', '=' * 46]
+            for row in _mods.status():
+                mark = '*' if row['enabled'] else ' '
+                lock = 'L' if row['locked'] else ' '
+                err = f"  ! {row['error']}" if row['error'] else ''
+                lines.append(f'{mark}{lock} {row["name"]:<14} {row["title"]}{err}')
+            lines.append('')
+            lines.append(f'已启用 {len(active)} / {len(_mods.MODULES)}：'
+                         + ', '.join(sorted(active)))
+            deps = _mods.validation_errors()
+            if deps:
+                lines.append('依赖问题：' + '; '.join(deps))
+            return '\n'.join(lines) + '\n'
+
+        if sub not in ('enable', 'disable', 'reload'):
+            return '用法：module list | module enable <name> | module disable <name> | module reload <name>\n'
+        if len(args) < 2:
+            return f'用法：module {sub} <name>\n'
+        name = args[1]
+        if name not in _mods.MODULES:
+            return f'未知模块：{name}（可用 module list 查看）\n'
+
+        if sub == 'enable':
+            ok, msg, affected = _mods.set_enabled(name, True, actor='console')
+            if ok:
+                from .app import app as _app
+                errs = await self._in_app_loop(
+                    lambda: _mods.register_blueprints(_app, only=[name] + affected))
+                if name in errs:
+                    return f'{name} 启用失败：{errs[name]}\n'
+                _mods.start_services([name])
+            return f'{msg}\n'
+
+        if sub == 'disable':
+            ok, msg, affected = _mods.set_enabled(name, False, actor='console')
+            if ok:
+                from .app import app as _app
+                for mod_name in affected:
+                    await self._in_app_loop(
+                        lambda m=mod_name: _mods.detach_module_routes(_app, m))
+            return f'{msg}\n'
+
+        # reload
+        from .app import app as _app
+        ok, msg = await self._in_app_loop(lambda: _mods.reload_module(_app, name))
+        return f'{msg}\n'
+
+    async def cmd_config(self, args) -> str:
+        """config reload | config keys"""
+        from . import configs
+
+        sub = (args[0].lower() if args else 'show')
+        if sub in ('reload', 'refresh'):
+            force_env = '--force-env' in args or '-f' in args
+            report = configs.reload(force_env=force_env)
+            lines = ['配置热重载结果', '=' * 40,
+                     f'配置文件：{report.get("config_path") or "（无，全部默认）"}']
+            changed = report.get('changed') or []
+            lines.append(f'已生效（{len(changed)}）：' + (', '.join(changed) or '无'))
+            restart = report.get('needs_restart') or []
+            if restart:
+                lines.append(f'[!] 需重启才生效（{len(restart)}）：' + ', '.join(restart))
+            errs = report.get('errors') or []
+            if errs:
+                lines.append(f'[x] 失败（{len(errs)}）：' + '; '.join(errs))
+            return '\n'.join(lines) + '\n'
+
+        if sub in ('keys', 'list'):
+            hot = configs.reloadable_keys()
+            static = configs.static_keys()
+            return ('可热改配置项（%d）：\n%s\n\n需重启才生效（%d）：\n%s\n'
+                    % (len(hot), ', '.join(hot), len(static), ', '.join(static)))
+
+        return '用法：config reload [--force-env] | config keys\n'
+
+    async def cmd_feature(self, args) -> str:
+        """feature list [module] | feature enable|disable <pattern>
+
+        pattern 支持 builtin.social.* / builtin.proxy.** / plugin.foo.** 等批量写法；
+        a.*.b 这类中间通配会被明确拒绝。
+        """
+        from . import feature_registry as _fr
+
+        sub = (args[0].lower() if args else 'list')
+        if sub in ('list', 'ls', 'status'):
+            if len(args) > 1:
+                from . import module_registry as _mods
+                rows = _mods.status()
+                active = set(_fr.enabled_features())
+                prefix = args[1] + '.'
+                lines = [f'模块 {args[1]} 的功能：', '=' * 42]
+                for spec in _fr.features_of_module(args[1]):
+                    mark = '*' if spec.path in active else ' '
+                    lock = 'L' if spec.base else ' '
+                    lines.append(f'{mark}{lock} {spec.path:<36} {spec.detail}')
+                if not rows:
+                    lines.append('（无此模块）')
+                return '\n'.join(lines) + '\n'
+
+            report = _fr.selection_report()
+            rows = _fr.status()
+            lines = [f'功能项 {len(rows)} 个，启用 {len(report["enabled"])} 个', '=' * 55]
+            last_module = ''
+            for row in rows:
+                if row['module'] != last_module:
+                    last_module = row['module']
+                    lines.append(f'--- {last_module} ---')
+                mark = '*' if row['enabled'] else ' '
+                lock = 'L' if row['base'] else ' '
+                lines.append(f'{mark}{lock} {row["path"]:<38} {row["detail"]}')
+            if report['unloaded_modules']:
+                lines.append('已卸载的空模块：' + ', '.join(report['unloaded_modules']))
+            return '\n'.join(lines) + '\n'
+
+        if sub not in ('enable', 'disable') or len(args) < 2:
+            return '用法：feature list [module] | feature enable|disable <pattern>\n'
+        pattern = args[1]
+        try:
+            count, changed = _fr.set_pattern(
+                pattern, sub == 'enable', actor='console')
+        except _fr.FeatureError as e:
+            return f'拒绝：{e}\n'
+
+        from .app import app as _app
+        from . import module_registry as _mods
+        unloaded = _mods.sync_after_feature_change(_app)
+        return (f'{pattern}: {"启用" if sub == "enable" else "禁用"} {count} 项'
+                + (f'；卸载空模块：{", ".join(unloaded)}' if unloaded else '')
+                + '\n受影响：' + ', '.join(changed[:12])
+                + (' …' if len(changed) > 12 else '') + '\n')
+
+    async def cmd_permission(self, args) -> str:
+        """permission list [plugin_id] —— 查看插件权限清单。"""
+        from . import plugin_permissions as _pp
+
+        sub = (args[0].lower() if args else 'list')
+        if sub in ('list', 'ls') and len(args) > 1:
+            from .plugin import get_plugin_manager
+            mgr = get_plugin_manager()
+            instance = mgr.get(args[1])
+            if instance is None:
+                return f'插件未加载：{args[1]}\n'
+            perms = getattr(instance, 'permissions', None)
+            if perms is None:
+                return '（该插件没有权限对象）\n'
+            lines = [f'插件 {args[1]} 的权限：', '=' * 40]
+            for g in perms.list():
+                scope = ', '.join(f'{k}={v}' for k, v in g['scope'].items())
+                lines.append(f'  {g["path"]}' + (f'  [{scope}]' if scope else ''))
+            if not perms.list():
+                lines.append('  （无授权）')
+            return '\n'.join(lines) + '\n'
+
+        if sub in ('list', 'ls', 'catalog'):
+            lines = ['可用权限目录（硬禁区不在列）：', '=' * 50]
+            for path, desc in sorted(_pp.CAPABILITIES.items()):
+                lines.append(f'  {path:<32} {desc}')
+            lines.append('')
+            lines.append('批量：system.fs.*（一层）/ system.fs.**（递归）；'
+                         '范围：system.fs.file.write[Space=/123]')
+            return '\n'.join(lines) + '\n'
+        return '用法：permission list [plugin_id]\n'
+
     async def cmd_stats(self, args) -> str:
         """查看统计信息"""
         return await self.cmd_status(args)

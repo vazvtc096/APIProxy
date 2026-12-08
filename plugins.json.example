@@ -1,0 +1,25 @@
+{
+  "_comment": [
+    "插件权限示例（此文件是真实生效的 plugins.json，新增插件请按同样结构追加）。",
+    "permissions 是管理员实际授予的权限，支持 * 一层 / ** 递归；",
+    "Space=/123 把文件访问限制在 data/plugin/<plugin_id>/workspace/123/ 下（默认 /）。",
+    "硬禁区（system.cmd.* / system.shell.* / system.process.* / system.config.* /",
+    "system.code.exec）即使写在这里也会被拒绝，且加载前会 AST 扫描源码。",
+    "插件清单 plugin.json 里的 requirment.min_permission 是加载门槛，不满足直接拒绝加载。"
+  ],
+
+  "pluginlist": {
+    "for_anyone": true,
+    "permissions": [
+      "ui.page.wrap",
+      "system.fs.file.read[Space=/]"
+    ]
+  },
+
+  "echouser": {
+    "enabled": false,
+    "permissions": [
+      "system.memory.cache"
+    ]
+  }
+}

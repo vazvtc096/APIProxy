@@ -649,3 +649,31 @@ WAF_FEED_JA3_THREAT: true
 # ----------------------------------------------------------------------------
 WEBAUTHN_RP_ID: ""                # 空 = 取请求 Host（单实例直连场景可用）
 WEBAUTHN_ORIGINS: ""              # 空 = 由 RP_ID 派生 https://<rp_id>（localhost 另加 http://）
+
+# ----------------------------------------------------------------------------
+# 细粒度功能选择（默认全部启用）
+# 路径为 builtin.<模块>.<功能> / plugin.<插件id>.<功能>，每项有独立 detail 说明。
+# 一个模块下没有任何功能启用时，整个模块会被卸载（摘路由 + 清 sys.modules + 停服务）。
+# 未启用的功能连 import 都不会发生——这是真正的省内存，不是「路由不响应」。
+#
+# 批量语法（* 一层，** 一层及所有后代；不允许 a.*.b 这种中间通配）：
+#   ""                       全默认（等价于 **）
+#   "builtin.proxy.**"       只保留网关相关功能
+#   "** !builtin.social.**"  全开再减掉整个社交模块
+#   "builtin.social.*"       只开社交的一级功能（不含更深层）
+#   "*.*"                    所有 domain 下的所有 module（两层）
+#   "!plugin.foo.**"         禁用某个插件的全部功能（该插件不会被加载）
+#
+# 运行时：`python -m APIProxy.apxctl feature list [module]`
+#        `python -m APIProxy.apxctl feature disable 'builtin.social.redpacket'`
+# 状态落 DB（app_settings.feature_state），重启后保持。
+# 旧版 ENABLED_MODULES=core,auth 仍可用，会自动翻译成 builtin.core.** 等。
+# ----------------------------------------------------------------------------
+ENABLED_FEATURES: "**"
+
+# ----------------------------------------------------------------------------
+# 配置热重载
+# `python -m APIProxy.apxctl config reload` 重新读取本文件并热应用。
+# 少数启动期固化的项（DB 连接串、监听地址、密钥、挂载点、集群 socket）改了
+# 只会报 "needs_restart"，不会假装生效。`config keys` 可查完整清单。
+# ----------------------------------------------------------------------------

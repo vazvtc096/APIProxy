@@ -1842,3 +1842,56 @@ def expire_red_packets(max_age_hours: float = 24.0) -> int:
         return 0
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# 红包过期退款守护线程（模块级服务）
+# ---------------------------------------------------------------------------
+# 超时未领取的红包金额会永久悬空（发送方已扣、接收方未加），必须有人定期退款。
+# 从 __main__ 搬到这里，是因为它属于「社交模块」自己的生命周期：模块被禁用时
+# 应当连同线程一起停掉，而不是留一个还在改余额的孤儿线程。
+
+_REDPACKET_STOP = None
+_REDPACKET_THREAD = None
+_REDPACKET_INTERVAL = 600.0     # 10 分钟一轮
+
+
+def start_redpacket_expiry_loop(interval: float | None = None) -> bool:
+    """启动红包过期退款线程（幂等）。返回是否新起了一个线程。"""
+    global _REDPACKET_STOP, _REDPACKET_THREAD
+    import threading
+
+    if _REDPACKET_THREAD is not None and _REDPACKET_THREAD.is_alive():
+        return False
+
+    stop = threading.Event()
+    _REDPACKET_STOP = stop
+    wait = float(interval or _REDPACKET_INTERVAL)
+
+    def _loop():
+        while not stop.is_set():
+            try:
+                n = expire_red_packets(24.0)
+                if n:
+                    logging.info(f"Red packet expiry: {n} expired and refunded")
+            except Exception as e:      # noqa: BLE001 - 守护线程绝不能死
+                logging.error(f"Red packet expiry loop failed: {e}")
+            stop.wait(wait)
+
+    _REDPACKET_THREAD = threading.Thread(target=_loop, daemon=True,
+                                         name='redpacket-expiry')
+    _REDPACKET_THREAD.start()
+    logging.info(f"Red packet expiry loop started (every {wait:.0f}s, 24h TTL)")
+    return True
+
+
+def stop_redpacket_expiry_loop(timeout: float = 2.0) -> bool:
+    """停止红包过期退款线程（模块禁用时调用）。"""
+    global _REDPACKET_STOP, _REDPACKET_THREAD
+    if _REDPACKET_STOP is not None:
+        _REDPACKET_STOP.set()
+    if _REDPACKET_THREAD is not None and _REDPACKET_THREAD.is_alive():
+        _REDPACKET_THREAD.join(timeout=timeout)
+    _REDPACKET_STOP = None
+    _REDPACKET_THREAD = None
+    return True

@@ -267,6 +267,56 @@ def ensure_table():
     _ensured = True
 
 
+def get_blob(key: str, default=None):
+    """读取 ``app_settings`` 下任意 key 的 JSON 值。
+
+    与 ``get_overrides`` 共用同一张表，但允许别的子系统（模块开关状态等）
+    用独立的 key 存放自己的状态，互不干扰。表缺失 / 记录不存在 / JSON 损坏
+    一律返回 ``default``——运维设置读不到不该阻断任何业务。
+    """
+    try:
+        ensure_table()
+        from . import db
+        conn = db.get_conn()
+        try:
+            cur = conn.cursor()
+            cur.execute('SELECT value FROM app_settings WHERE key = ?', (key,))
+            row = cur.fetchone()
+        finally:
+            conn.close()
+        if not row:
+            return default
+        raw = row[0] if isinstance(row, (tuple, list)) else row['value']
+        return json.loads(raw)
+    except Exception as e:
+        logger.debug(f"app_settings[{key}] read failed: {e}")
+        return default
+
+
+def save_blob(key: str, value) -> bool:
+    """写入 ``app_settings`` 下任意 key 的 JSON 值（UPSERT）。
+
+    SQLite 3.24+ 与 PostgreSQL 9.5+ 都支持 ``ON CONFLICT``，双后端同一份 SQL。
+    失败返回 False 并记日志——调用方自己决定是致命还是可降级。
+    """
+    try:
+        ensure_table()
+        from . import db
+        conn = db.get_conn()
+        try:
+            conn.cursor().execute(
+                'INSERT INTO app_settings (key, value) VALUES (?, ?) '
+                'ON CONFLICT(key) DO UPDATE SET value = excluded.value, '
+                'updated_at = CURRENT_TIMESTAMP', (key, json.dumps(value)))
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except Exception as e:
+        logger.error(f"app_settings[{key}] write failed: {e}")
+        return False
+
+
 def get_overrides() -> dict:
     """读取 DB 覆盖值（无则 {}）。表缺失/异常时返回 {} 不抛。"""
     try:

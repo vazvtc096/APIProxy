@@ -22,11 +22,13 @@ import logging
 BASE_DIR = Path(__file__).resolve().parent
 
 
-def _load_dotenv():
+def _load_dotenv(override: bool = False):
     """可选加载同目录 .env（stdlib 实现，不引入新依赖）。
 
     规则：
-      - 仅在对应环境变量【未设置】时注入（真实环境变量优先于 .env）；
+      - 默认仅在对应环境变量【未设置】时注入（真实环境变量优先于 .env）；
+      - ``override=True`` 时强制以 .env 为准（热重载路径专用：用户在 .env 里
+        改了值再触发 reload，若仍走 setdefault 就永远读不到新值）；
       - 支持 KEY=VALUE、可选 export 前缀、单/双引号包裹、未加引号时的 " #" 行内注释；
       - 文件缺失或解析异常一律静默跳过，绝不影响启动。
     """
@@ -61,6 +63,9 @@ def _load_dotenv():
         # 只认 _RAW，而 _RAW 的环境变量合并只收集 APIPROXY_ 前缀的键。
         # 若只写裸键，这些配置在 .env 里写了也不生效（真实踩过：SMTP_SERVER=127.0.0.1:25 不识别）。
         os.environ.setdefault("APIPROXY_" + key.upper(), val)
+        if override:      # 强制以 .env 为准（热重载路径）
+            os.environ[key] = val
+            os.environ["APIPROXY_" + key.upper()] = val
 
 
 _load_dotenv()
@@ -170,33 +175,44 @@ def _env_int(name, key, default=0):
     return _get_int(key, default)
 
 
-# 顶层标量键可用环境变量 APIPROXY_<键名> 覆盖（便于在容器里注入密钥）。
-# 两个方向都要覆盖：
-#   1) 配置文件中【已存在】的键 → 环境变量覆盖它；
-#   2) 配置文件中【不存在】的键 → 环境变量把它引入。
-# 第 2 条是"纯环境变量部署"（无 config.yaml，例如全新 clone 只放了 .env）能启动的关键：
-# 旧实现只遍历 _RAW 里已有的键，导致没有 config.yaml 时 APIPROXY_OAUTH_JWT_SECRET
-# 等密钥被完全忽略，预检 fail-closed 直接拒启。
-# 不处理嵌套结构 upstreams / pricing（上游 Key 单独走 APIPROXY_UPSTREAM_<NAME>_API_KEY）。
-for _k in list(_RAW.keys()):
-    if str(_k).lower() in ("upstreams", "pricing"):
-        continue
-    _env = os.getenv("APIPROXY_" + str(_k).upper())
-    if _env is not None:
-        _RAW[_k] = _env
+def _merge_env_into_raw() -> None:
+    """把 ``APIPROXY_*`` 环境变量并入 ``_RAW``（幂等；热重载时整体重跑）。
 
-for _env_name, _env_val in list(os.environ.items()):
-    if not _env_name.startswith("APIPROXY_"):
-        continue
-    _cfg_key = _env_name[len("APIPROXY_"):]
-    if not _cfg_key or _cfg_key.upper() == "CONFIG":
-        continue  # APIPROXY_CONFIG 是指定配置文件路径的指引，不是配置键
-    if _cfg_key.lower() in ("upstreams", "pricing"):
-        continue
-    _RAW.setdefault(_cfg_key, _env_val)
+    两个方向都要覆盖：
+      1) 配置文件中【已存在】的键 → 环境变量覆盖它；
+      2) 配置文件中【不存在】的键 → 环境变量把它引入。
+    第 2 条是"纯环境变量部署"（无 config.yaml，例如全新 clone 只放了 .env）能启动的关键：
+    旧实现只遍历 _RAW 里已有的键，导致没有 config.yaml 时 APIPROXY_OAUTH_JWT_SECRET
+    等密钥被完全忽略，预检 fail-closed 直接拒启。
+    不处理嵌套结构 upstreams / pricing（上游 Key 单独走 APIPROXY_UPSTREAM_<NAME>_API_KEY）。
+    """
+    for _k in list(_RAW.keys()):
+        if str(_k).lower() in ("upstreams", "pricing"):
+            continue
+        _env = os.getenv("APIPROXY_" + str(_k).upper())
+        if _env is not None:
+            _RAW[_k] = _env
+
+    for _env_name, _env_val in list(os.environ.items()):
+        if not _env_name.startswith("APIPROXY_"):
+            continue
+        _cfg_key = _env_name[len("APIPROXY_"):]
+        if not _cfg_key or _cfg_key.upper() == "CONFIG":
+            continue  # APIPROXY_CONFIG 是指定配置文件路径的指引，不是配置键
+        if _cfg_key.lower() in ("upstreams", "pricing"):
+            continue
+        _RAW.setdefault(_cfg_key, _env_val)
+
+
+_merge_env_into_raw()
 
 
 # ---------- 基础 ----------
+# 细粒度功能选择（builtin.* / plugin.* 路径，支持 * 与 ** 批量；默认全开）。
+# 具体语法见 module_registry / feature_registry 的模块级文档。
+ENABLED_FEATURES = _get("ENABLED_FEATURES", "") or ""
+# 旧版模块级开关，保留兼容（feature_registry 也会读它）
+ENABLED_MODULES = _get("ENABLED_MODULES", "") or ""
 DB_PATH = os.getenv("DB_PATH", _get("DB_PATH", str(BASE_DIR / "users.db")))
 # 数据库后端：sqlite（默认）| postgres。DATABASE_URL 仅在 postgres 时使用
 #（格式：postgresql://user:pass@host:5432/dbname）
@@ -479,9 +495,13 @@ SSL_ENABLED = _get_bool("SSL_ENABLED", False)
 HYPERCORN_ENABLED = _get_bool("HYPERCORN_ENABLED", False)
 # config.yaml 里的 hypercorn: 段（服务器参数：backlog/keep_alive_timeout/graceful_timeout 等，
 # 键名即 hypercorn.config.Config 属性名）。优先级最高：覆盖代码默认值与环境变量。
-HYPERCORN_CONFIG: dict = _get("hypercorn", {}) or {}
-if not isinstance(HYPERCORN_CONFIG, dict):
-    HYPERCORN_CONFIG = {}
+def _resolve_hypercorn_config() -> dict:
+    """``config.yaml`` 的 ``hypercorn:`` 段；非 dict 一律降级为空 dict。"""
+    raw = _get("hypercorn", {}) or {}
+    return raw if isinstance(raw, dict) else {}
+
+
+HYPERCORN_CONFIG: dict = _resolve_hypercorn_config()
 SSL_CERT = _get("SSL_CERT", "") or ""
 SSL_KEY = _get("SSL_KEY", "") or ""
 HTTPS_PORT = _get_int("HTTPS_PORT", 5443)
@@ -493,14 +513,22 @@ HTTPS_PORT = _get_int("HTTPS_PORT", 5443)
 # HSTS_ENABLED: None = 跟随 SSL_ENABLED；显式 true/false = 强制开/关。
 # 注意：这些键不走顶层 APIPROXY_* 通用覆盖循环（该循环只覆盖配置文件中已存在的
 # 键），因此这里显式读环境变量，保证注释掉配置项时仍可用环境变量开关。
-_HSTS_ENV = os.getenv("APIPROXY_HSTS_ENABLED")
-_HSTS_RAW = _RAW.get("HSTS_ENABLED")
-if _HSTS_ENV is not None:
-    HSTS_ENABLED = _HSTS_ENV.strip().lower() in ("1", "true", "yes", "on")
-elif _HSTS_RAW is not None:
-    HSTS_ENABLED = _get_bool("HSTS_ENABLED", False)
-else:
-    HSTS_ENABLED = None
+def _resolve_hsts_enabled():
+    """HSTS 开关：None = 跟随 SSL_ENABLED，True/False = 强制开/关。
+
+    这些键不走顶层 APIPROXY_* 通用覆盖循环（该循环只覆盖配置文件中已存在的
+    键），因此这里显式读环境变量，保证注释掉配置项时仍可用环境变量开关。
+    抽成独立函数是为了让配置热重载能重新求值（if/else 块里的赋值 ast 抓不到）。
+    """
+    env = os.getenv("APIPROXY_HSTS_ENABLED")
+    if env is not None:
+        return env.strip().lower() in ("1", "true", "yes", "on")
+    if _RAW.get("HSTS_ENABLED") is not None:
+        return _get_bool("HSTS_ENABLED", False)
+    return None
+
+
+HSTS_ENABLED = _resolve_hsts_enabled()
 HSTS_MAX_AGE = _env_int("APIPROXY_HSTS_MAX_AGE", "HSTS_MAX_AGE", 31536000)  # 1 年（RFC 建议值）
 HSTS_INCLUDE_SUBDOMAINS = _env_bool("APIPROXY_HSTS_INCLUDE_SUBDOMAINS", "HSTS_INCLUDE_SUBDOMAINS", True)
 HSTS_PRELOAD = _env_bool("APIPROXY_HSTS_PRELOAD", "HSTS_PRELOAD", False)    # 提交 hstspreload.org 前再开
@@ -517,11 +545,15 @@ WEB_MAX_REQUESTS = _get_int("WEB_MAX_REQUESTS", 0)
 WAF_ENABLED = _get_bool("WAF_ENABLED", True)
 WAF_DISABLE_IF_CLOUDFLARE = _get_bool("WAF_DISABLE_IF_CLOUDFLARE", True)
 WAF_MAX_BODY_BYTES = _get_int("WAF_MAX_BODY_BYTES", 1048576)
-_WAF_ALLOWED_HOSTS_RAW = _get("WAF_ALLOWED_HOSTS", "") or ""
-if isinstance(_WAF_ALLOWED_HOSTS_RAW, list):
-    WAF_ALLOWED_HOSTS = [str(h).strip() for h in _WAF_ALLOWED_HOSTS_RAW if str(h).strip()]
-else:
-    WAF_ALLOWED_HOSTS = [h.strip() for h in str(_WAF_ALLOWED_HOSTS_RAW).split(",") if h.strip()]
+def _resolve_waf_allowed_hosts() -> list:
+    """WAF 主机白名单：接受列表或逗号分隔字符串。"""
+    raw = _get("WAF_ALLOWED_HOSTS", "") or ""
+    if isinstance(raw, list):
+        return [str(h).strip() for h in raw if str(h).strip()]
+    return [h.strip() for h in str(raw).split(",") if h.strip()]
+
+
+WAF_ALLOWED_HOSTS = _resolve_waf_allowed_hosts()
 WAF_GLOBAL_RPM = _get_int("WAF_GLOBAL_RPM", 180)
 WAF_VIOLATIONS_RPM = _get_int("WAF_VIOLATIONS_RPM", 10)
 WAF_BAN_MINUTES = _get_int("WAF_BAN_MINUTES", 60)
@@ -637,7 +669,9 @@ WEB_FILTER_MODE = _get("WEB_FILTER_MODE", "block")             # monitor=仅记�
 WEB_FILTER_LOG_ALL = _get_bool("WEB_FILTER_LOG_ALL", True)     # 是否记录所有访问（行为审计留痕）
 WEB_FILTER_BYPASS_ADMIN = _get_bool("WEB_FILTER_BYPASS_ADMIN", True)  # 管理员豁免内容过滤（仍记日志）
 # 默认封禁分类（逗号分隔）：恶意/钓鱼/赌博/成人/代理匿名
-_WEB_FILTER_BLOCK_RAW = _get("WEB_FILTER_BLOCK", "malware,phishing,gambling,adult,proxy")
+# 默认值抽成常量：热重载的解析函数要读同一份，避免两处字面量漂移。
+_WEB_FILTER_BLOCK_DEFAULT = "malware,phishing,gambling,adult,proxy"
+_WEB_FILTER_BLOCK_RAW = _get("WEB_FILTER_BLOCK", _WEB_FILTER_BLOCK_DEFAULT)
 if isinstance(_WEB_FILTER_BLOCK_RAW, list):
     WEB_FILTER_BLOCK = [str(c).strip().lower() for c in _WEB_FILTER_BLOCK_RAW if str(c).strip()]
 else:
@@ -649,8 +683,9 @@ else:
 BASTION_ENABLED = _get_bool("BASTION_ENABLED", True)            # 总开关（默认开启，仅记录）
 BASTION_RECORD_ADMIN_ROUTES = _get_bool("BASTION_RECORD_ADMIN_ROUTES", True)  # 记录管理路由访问
 BASTION_APPROVAL_ENABLED = _get_bool("BASTION_APPROVAL_ENABLED", False)  # 高危命令审批（默认关，避免阻断运维）
-_BASTION_RISK_RAW = _get("BASTION_RISK_COMMANDS",
-                         "ban_ip,unban_ip,ids_block,ids_unblock,maintenance_on,drain,resume,flush_cache,ban_account,unban_account")
+_BASTION_RISK_DEFAULT = ("ban_ip,unban_ip,ids_block,ids_unblock,maintenance_on,"
+                         "drain,resume,flush_cache,ban_account,unban_account")
+_BASTION_RISK_RAW = _get("BASTION_RISK_COMMANDS", _BASTION_RISK_DEFAULT)
 if isinstance(_BASTION_RISK_RAW, list):
     BASTION_RISK_COMMANDS = [str(c).strip().lower() for c in _BASTION_RISK_RAW if str(c).strip()]
 else:
@@ -830,10 +865,26 @@ def _normalize_upstreams(raw):
 
 
 UPSTREAMS = _normalize_upstreams(_RAW.get("upstreams"))
-# 始终保证 BASEURL/APIKEY 指向第一个可用上游（兼容 api_caller 等旧代码）
-if UPSTREAMS:
-    BASEURL = BASEURL or UPSTREAMS[0]["base_url"]
-    APIKEY = APIKEY or UPSTREAMS[0]["api_key"]
+
+
+def _post_process() -> None:
+    """表达式重算之后的派生修正（顺序敏感，热重载与首次 import 走同一段）。
+
+    为什么需要单独一段：``BASEURL``/``APIKEY`` 的最终值不是单纯表达式的结果——
+    配置文件没写时要回落到第一个上游的地址。这段回落是**命令式**的，ast 抓不到；
+    若热重载只重算表达式，就会把回落结果冲成空字符串（真实踩过：一次
+    `config reload` 把上游地址清空，网关全部 502）。
+    """
+    g = globals()
+    ups = g.get('UPSTREAMS') or []
+    if ups:
+        if not g.get('BASEURL'):
+            g['BASEURL'] = ups[0]['base_url']
+        if not g.get('APIKEY'):
+            g['APIKEY'] = ups[0]['api_key']
+
+
+_post_process()
 
 # ---------- 计费表（按模型 / 时段；可选 model@upstream 绑定） ----------
 PRICING = _RAW.get("pricing", {}) or {}
@@ -1033,6 +1084,13 @@ def apply_cli_overrides(overrides: dict) -> None:
     已是 bool，直接写入即可。调用时机：configs 已导入、各模块尚未读取前
     （即在 __main__.main() 的 preflight_checks() 之前）。
     """
+    global _CLI_OVERRIDES
+    _CLI_OVERRIDES = {k: v for k, v in (overrides or {}).items() if v is not None}
+    _apply_cli_overrides(overrides)
+
+
+def _apply_cli_overrides(overrides: dict) -> None:
+    """`apply_cli_overrides` 的实际执行体（供热重载重放，避免覆盖记录被清空）。"""
     g = globals()
     provided = set()
     for k, v in overrides.items():
@@ -1090,6 +1148,364 @@ def apply_cli_overrides(overrides: dict) -> None:
     # 用覆盖后的 BASEURL/APIKEY 重建默认单上游，使兜底生效。
     if provided & {"BASEURL", "APIKEY"} and not _RAW.get("upstreams"):
         g["UPSTREAMS"] = _normalize_upstreams(None)
+
+
+# ===========================================================================
+# 配置热重载
+# ===========================================================================
+# 目标：改 config.yaml / .env 后**不重启进程**就让新值生效，同时明确区分
+# 「能热改」与「改了也得重启」两类，绝不假装成功。
+#
+# 做法（而不是把 200 多个配置项逐个手写重算函数）：
+#   用 ast 解析本文件自身，把所有顶层 ``NAME = <纯表达式>`` 的右侧源码记下来
+#   （``_collect_exprs``）。reload 时按源码顺序重新 ``eval`` 每一条，得到新值：
+#     - 标量 → 直接 setattr；
+#     - dict / list → **原地清空并更新**，保持已持有该对象的模块引用不失效。
+#   表达式里的 ``_get`` / ``_env_*`` / ``os.getenv`` 都在本模块命名空间里，
+#   配合已刷新的 ``_RAW`` 与 ``os.environ``，重算结果与「重新 import 一次」
+#   等价——但不会重跑模块级副作用（建表、起线程等）。
+#
+# 副作用顺序（reload 的完整语义）：
+#   1. 重新解析配置文件 → ``_RAW`` 原地更新（``_get`` 立刻看到新值）
+#   2. 重算所有可热改项
+#   3. 重放命令行覆盖（否则一次 reload 就把 `--port 8080` 之类的启动参数冲掉）
+#   4. 重放 DB 覆盖（``ops_settings``，WebUI 保存的值优先级高于文件）
+#   5. 调用注册的派生钩子（如 i18n 自己缓存了 DEFAULT_LOCALE）
+
+# 不可热改项：改这些**必须重启**。理由逐条写在集合里——这是本功能的诚实边界。
+_STATIC_KEYS = frozenset({
+    # 数据库：连接池/方言/占位符格式在 import 期固化，换连接串只能重启
+    'DB_PATH', 'DB_TYPE', 'DATABASE_URL', 'REDIS_URL',
+    # 监听：Hypercorn 已绑定端口，改端口需要重新 bind
+    'BIND_HOST', 'PORT', 'HTTPS_PORT',
+    # TLS：证书在启动时读入 SSL context
+    'SSL_ENABLED', 'SSL_CERT', 'SSL_KEY',
+    # 密钥：session/JWT 密钥在 app.py import 期写进 app.config，
+    # 换掉会让全部现有会话与已签发令牌立即失效（也许你想要，但请显式重启）
+    'SESSION_SECRET', 'TOKEN_SECRET', 'OAUTH_JWT_SECRET',
+    # 挂载点：ASGI 包装器在 serve() 时按当时的值固化
+    'MOUNT_PATH',
+    # 运行模式
+    'DEBUG',
+    # 集群：组播/注册中心的 socket 已建立
+    'CLUSTER_ENABLED', 'CLUSTER_ROLE', 'CLUSTER_TRANSPORT', 'CLUSTER_GROUP',
+    'CLUSTER_PORT', 'CLUSTER_TCP_PORT', 'CLUSTER_LB_HOST', 'CLUSTER_VNET',
+    'CLUSTER_MODE', 'CLUSTER_SECRET', 'CLUSTER_NODE_PORT', 'CLUSTER_LB_PORT',
+})
+
+_EXPR_SRC: dict[str, str] | None = None
+_CLI_OVERRIDES: dict = {}
+_reload_lock = None
+_reload_hooks: list = []
+
+
+def _csv_lower(key: str, default: str = "") -> list:
+    """逗号分隔字符串（或列表）→ 小写去空列表。"""
+    raw = _get(key, default) or ""
+    if isinstance(raw, list):
+        return [str(c).strip().lower() for c in raw if str(c).strip()]
+    return [c.strip().lower() for c in str(raw).split(",") if c.strip()]
+
+
+def _resolve_console_key_tiers() -> dict:
+    raw = _get("CONSOLE_KEY_TIERS", "") or ""
+    try:
+        if isinstance(raw, dict):
+            return {str(k): int(v) for k, v in raw.items()}
+        if raw:
+            return {str(k): int(v) for k, v in json.loads(raw).items()}
+    except Exception:
+        return {}
+    return {}
+
+
+def _resolve_cf_refresh_hours() -> float:
+    try:
+        return float(_get("CLOUDFLARE_IP_REFRESH_HOURS", 24))
+    except (TypeError, ValueError):
+        return 24.0
+
+
+# 这些键的赋值写在 if/else 或 try/except 块里，ast 抓不到表达式，
+# 由这里给出手工重算函数。不在表里的 unmanaged 键就是「确实没法热改」。
+_MANUAL_RESOLVERS = {
+    'WEB_FILTER_BLOCK': lambda: _csv_lower('WEB_FILTER_BLOCK', _WEB_FILTER_BLOCK_DEFAULT),
+    'BASTION_RISK_COMMANDS': lambda: _csv_lower('BASTION_RISK_COMMANDS', _BASTION_RISK_DEFAULT),
+    'CONSOLE_KEY_TIERS': _resolve_console_key_tiers,
+    'CLOUDFLARE_IP_REFRESH_HOURS': _resolve_cf_refresh_hours,
+}
+
+
+def _get_reload_lock():
+    """惰性建锁：configs 在 import 期被大量并发读取，避免顶层 import threading 的开销。"""
+    global _reload_lock
+    if _reload_lock is None:
+        import threading
+        _reload_lock = threading.RLock()
+    return _reload_lock
+
+
+def _collect_exprs() -> dict[str, str]:
+    """从本文件源码里抽取所有顶层纯表达式赋值 ``NAME = <expr>``。
+
+    只收单目标、全大写名字、且右侧是「纯表达式」的赋值。多目标（`a, b = f()`）、
+    条件块内的赋值（`if ...: X = ...`）、函数/类定义后的赋值一律不收——
+    它们要么有副作用，要么无法脱离原上下文重算。这类键在 reload 里保持原值，
+    并在 ``unmanaged`` 列表里报告，不假装热改了。
+    """
+    import ast
+    try:
+        src = (BASE_DIR / 'configs.py').read_text(encoding='utf-8')
+        tree = ast.parse(src)
+    except Exception as e:  # pragma: no cover - 源码读不到就退化为「全部不可热改」
+        logging.warning(f'configs: 无法解析自身源码，热重载退化：{e}')
+        return {}
+
+    out: dict[str, str] = {}
+    for node in tree.body:
+        # 同时支持 `X = expr` 与带注解的 `X: dict = expr`
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            tgt = node.targets[0]
+            value_node = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            tgt = node.target
+            value_node = node.value
+        else:
+            continue
+        if not isinstance(tgt, ast.Name):
+            continue
+        name = tgt.id
+        if not name.isupper() or name.startswith('_'):
+            continue
+        if value_node is None:
+            continue
+        seg = ast.get_source_segment(src, value_node)
+        if not seg:
+            continue
+        # 含 await / yield / 赋值表达式 → 不是纯表达式，跳过
+        if any(isinstance(n, (ast.Await, ast.Yield, ast.YieldFrom, ast.NamedExpr))
+               for n in ast.walk(value_node)):
+            continue
+        out[name] = seg
+    return out
+
+
+def _expressions() -> dict[str, str]:
+    global _EXPR_SRC
+    if _EXPR_SRC is None:
+        _EXPR_SRC = _collect_exprs()
+    return _EXPR_SRC
+
+
+def add_reload_hook(fn) -> None:
+    """注册派生同步钩子：``fn(changed: set[str]) -> None``。
+
+    用于「配置改了但下游自己缓存了一份」的场景（i18n 的 DEFAULT_LOCALE 等）。
+    钩子抛异常只记日志，不影响其它钩子与主流程。
+    """
+    if fn not in _reload_hooks:
+        _reload_hooks.append(fn)
+
+
+def _clone(v):
+    """浅拷贝容器，供 reload 前的快照比对（标量原样返回）。"""
+    if isinstance(v, dict):
+        return dict(v)
+    if isinstance(v, list):
+        return list(v)
+    return v
+
+
+def _values_equal(a, b) -> bool:
+    """比较新旧值。容器逐项比较（避免 dict 重建被误判成「无变化」的反面）。"""
+    if type(a) is not type(b) and not (isinstance(a, dict) and isinstance(b, dict)):
+        if isinstance(a, (dict, list)) != isinstance(b, (dict, list)):
+            return False
+    try:
+        return bool(a == b)
+    except Exception:
+        return False
+
+
+def _assign(key: str, old, new) -> None:
+    """写回新值：容器原地更新以保住外部引用，标量直接替换。"""
+    g = globals()
+    if isinstance(old, dict) and isinstance(new, dict):
+        old.clear()
+        old.update(new)
+    elif isinstance(old, list) and isinstance(new, list):
+        old[:] = new
+    else:
+        g[key] = new
+
+
+def reload(*, force_env: bool = False, apply_db: bool = True) -> dict:
+    """重新加载配置，返回结构化报告。
+
+    返回字段：
+        changed      —— 实际改掉的键（含容器原地更新）
+        needs_restart —— 值变了但属于不可热改项，需重启才生效
+        unmanaged    —— 无法自动重算的键（条件块内赋值等），需人工确认
+        errors       —— 重算失败的键与原因
+        config_path  —— 本次读取的配置文件（None = 没有配置文件，全默认）
+        source_mtime —— 配置文件 mtime（便于判定「真的变了吗」）
+
+    幂等且安全：任何单项失败都只跳过该项，整体不会抛异常。
+    """
+    global _RAW, _CFG_PATH, CONFIG_PATH
+
+    with _get_reload_lock():
+        if force_env:
+            _load_dotenv(override=True)
+
+        try:
+            new_raw, new_path = _load_raw()
+        except SystemExit:
+            return {'changed': [], 'needs_restart': [], 'unmanaged': [],
+                    'errors': ['配置文件解析失败（保持原配置）'],
+                    'config_path': str(_CFG_PATH) if _CFG_PATH else None,
+                    'source_mtime': None}
+        except Exception as e:
+            return {'changed': [], 'needs_restart': [], 'unmanaged': [],
+                    'errors': [f'配置文件解析失败：{e}'],
+                    'config_path': str(_CFG_PATH) if _CFG_PATH else None,
+                    'source_mtime': None}
+
+        # 1) 刷新 _RAW（原地，保持所有持有者的引用有效）
+        if isinstance(_RAW, dict):
+            _RAW.clear()
+            _RAW.update(new_raw or {})
+        else:  # pragma: no cover - 理论上不会发生
+            _RAW = new_raw or {}
+        _CFG_PATH = new_path
+        CONFIG_PATH = new_path
+        _merge_env_into_raw()
+
+        # 2) 逐项重算
+        #
+        # 关键是「先拍快照、最后统一 diff」而不是边算边记 changed：
+        # BASEURL/APIKEY 这类键会经历「表达式算成空 → _post_process 回落到
+        # 第一个上游」两步，若逐步记账，每次 reload 都会误报它们变了。
+        exprs = _expressions()
+        g = globals()
+        tracked = [k for k in exprs if k in g] + [k for k in _MANUAL_RESOLVERS if k in g]
+        before = {k: _clone(g[k]) for k in tracked}
+        errors: list[str] = []
+        static_pending: dict[str, object] = {}
+
+        def _apply_one(key: str, new) -> None:
+            """把重算结果写回；静态项只登记不写，保持进程内实际值不变。"""
+            if key not in g:
+                g[key] = new
+                return
+            if key in _STATIC_KEYS:
+                if not _values_equal(g[key], new):
+                    static_pending[key] = new
+                return
+            if _values_equal(g[key], new):
+                return
+            _assign(key, g[key], new)
+
+        for key, src in exprs.items():
+            try:
+                new = eval(src, g)          # noqa: S307 - 表达式来自本文件源码
+            except Exception as e:
+                errors.append(f'{key}: {e}')
+                continue
+            try:
+                _apply_one(key, new)
+            except Exception as e:
+                errors.append(f'{key}: 写回失败 {e}')
+
+        # 2b) 手工重算：if/else / try-except 块里赋值的键（ast 抓不到表达式）
+        for key, fn in _MANUAL_RESOLVERS.items():
+            if key not in g:
+                continue
+            try:
+                new = fn()
+            except Exception as e:
+                errors.append(f'{key}: {e}')
+                continue
+            try:
+                _apply_one(key, new)
+            except Exception as e:
+                errors.append(f'{key}: 写回失败 {e}')
+
+        # 无法自动重算的键（条件块 / 多目标赋值）：显式列出，别让人以为热改了
+        unmanaged = sorted(k for k in g
+                           if k.isupper() and not k.startswith('_')
+                           and k not in exprs and k not in _STATIC_KEYS
+                           and k not in _MANUAL_RESOLVERS)
+
+        # 3) 派生修正（BASEURL/APIKEY 回落等命令式逻辑，必须跟在重算之后）
+        try:
+            _post_process()
+        except Exception as e:
+            errors.append(f'派生修正失败：{e}')
+
+        # 4) 重放命令行覆盖
+        if _CLI_OVERRIDES:
+            try:
+                _apply_cli_overrides(dict(_CLI_OVERRIDES))
+            except Exception as e:
+                errors.append(f'CLI 覆盖重放失败：{e}')
+
+        # 4b) 重放 DB 覆盖（WebUI 的值优先于文件；不重放会被这次 reload 冲掉）
+        if apply_db:
+            try:
+                from .ops_settings import apply_overrides as _apply_db
+                _apply_db()
+            except Exception as e:
+                errors.append(f'DB 覆盖重放失败：{e}')
+
+        # 5) 统一 diff：最终生效值 vs reload 前的快照
+        changed = [k for k in tracked if not _values_equal(before.get(k), g.get(k))]
+        needs_restart = sorted(static_pending)
+
+        # 5) 派生同步钩子
+        changed_set = set(changed)
+        for hook in list(_reload_hooks):
+            try:
+                hook(changed_set)
+            except Exception as e:
+                logging.warning(f'configs reload hook failed: {e}')
+
+        try:
+            mtime = os.stat(new_path).st_mtime_ns if new_path else None
+        except OSError:
+            mtime = None
+
+        report = {
+            'changed': sorted(set(changed)),
+            'needs_restart': sorted(set(needs_restart)),
+            'unmanaged': unmanaged,
+            'errors': errors,
+            'config_path': str(new_path) if new_path else None,
+            'source_mtime': mtime,
+        }
+        if changed or needs_restart or errors:
+            logging.info(
+                'config reload: %d changed, %d needs restart, %d errors',
+                len(report['changed']), len(report['needs_restart']), len(errors))
+        return report
+
+
+def snapshot() -> dict:
+    """当前生效值的快照（只含可热改的标量/容器，用于 diff 与展示）。"""
+    g = globals()
+    return {k: (dict(v) if isinstance(v, dict) else
+                list(v) if isinstance(v, list) else v)
+            for k, v in _expressions().items() if k in g}
+
+
+def reloadable_keys() -> list[str]:
+    """可热改的配置项清单（不含静态项）。"""
+    return sorted(k for k in _expressions() if k not in _STATIC_KEYS)
+
+
+def static_keys() -> list[str]:
+    """需要重启才生效的配置项清单。"""
+    return sorted(_STATIC_KEYS)
 
 
 if __name__ == "__main__":

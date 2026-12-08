@@ -142,6 +142,13 @@ def create_app():
             _i18n.persist_locale(response, loc)
         return response
 
+    # 插件 UI：只允许通过响应包装改页面，绝不接触模板源码
+    try:
+        from .plugin_ui import install_jinja_hook
+        install_jinja_hook(app)
+    except Exception as e:
+        logger.error(f"Failed to install plugin UI hook: {e}")
+
     @app.context_processor
     async def _inject_i18n():
         return {
@@ -151,10 +158,39 @@ def create_app():
             "html_lang": _i18n.get_locale(),
         }
 
+    @app.before_serving
+    async def _publish_event_loop():
+        """把服务事件循环交给 module_registry。
+
+        Debug Console 的命令处理器跑在**独立线程的循环**里，而改路由（启用/
+        禁用模块）必须发生在 app 的循环上，否则 Werkzeug 匹配器的状态树会在
+        并发读写中损坏。这里记下真实循环，供跨线程投递。
+        """
+        try:
+            from . import module_registry as _m
+            _m.set_main_loop(asyncio.get_running_loop())
+        except Exception as e:
+            logger.warning(f"publish event loop failed: {e}")
+
     # 指标追踪需最先注册，确保 before_request 记录到完整请求延迟
     setup_metrics(app)
+    # 模块门禁：必须在业务中间件之前——被禁用模块的请求连鉴权/限流/WAF 都不走，
+    # 且返回的 404 与「路由不存在」完全一致，不给攻击面留探测反馈。
+    try:
+        from . import module_registry as _mods
+        _mods.register_gate(app)
+    except Exception as e:
+        logger.error(f"Failed to register module gate: {e}")
     register_middleware(app)
     register_blueprints(app)
+    # 模块/配置的运行时管理端点：**不受模块开关影响**（蓝图不归属任何模块），
+    # 否则关掉 admin 模块后就再也没法把它开回来了。
+    try:
+        from .routes.module_admin import module_admin_bp
+        if module_admin_bp.name not in app.blueprints:
+            app.register_blueprint(module_admin_bp)
+    except Exception as e:
+        logger.error(f"Failed to register module admin endpoints: {e}")
     register_error_handlers(app)
 
     # 蓝图化后 endpoint 带前缀，兼容历史裸名 url_for 调用
@@ -163,23 +199,31 @@ def create_app():
     # 插件系统：挂载 plugins/ 目录下的插件。
     # 放在蓝图之后，使插件在 app 就绪后注册自己的路由；单个插件失败不致命。
     try:
-        from .plugin import load_plugins, attach_hot_reload
-        load_plugins(app)
-        # 热重载默认关闭；开启后会在 before_serving 里拿到服务循环再启动巡检，
-        # 保证路由变更始终发生在事件循环线程内。
-        attach_hot_reload(app)
-        logger.info("Plugin system initialized")
+        from . import module_registry as _mods
+        if not _mods.is_enabled('plugins'):
+            logger.info("plugins 模块未启用，跳过插件加载")
+        else:
+            from .plugin import load_plugins, attach_hot_reload
+            load_plugins(app)
+            # 热重载默认关闭；开启后会在 before_serving 里拿到服务循环再启动巡检，
+            # 保证路由变更始终发生在事件循环线程内。
+            attach_hot_reload(app)
+            logger.info("Plugin system initialized")
     except Exception as e:
         logger.error(f"Failed to initialize plugin system: {e}")
 
     # hooks / announcements 的依赖注入（需在蓝图导入之后）
     core.init_integrations()
 
-    # 调度器自带路由，单独注册（失败不致命）
+    # 调度器自带路由（直接注册到 app，不是蓝图），按模块开关决定是否挂载
     try:
-        from .scheduler import register_scheduler_routes
-        register_scheduler_routes(app)
-        logger.info("Scheduler routes registered")
+        from . import module_registry as _mods
+        if _mods.is_enabled('scheduler'):
+            from .scheduler import register_scheduler_routes
+            register_scheduler_routes(app)
+            logger.info("Scheduler routes registered")
+        else:
+            logger.info("Scheduler 模块未启用，跳过 /api/tasks 路由")
     except Exception as e:
         logger.error(f"Failed to register scheduler routes: {e}")
 
@@ -334,33 +378,31 @@ def start_background_services() -> None:
     except Exception as e:
         logger.error(f"Pricing reload from DB failed: {e}")
 
-    # 红包过期退款：超时未领取的红包金额会永久悬空（发送方已扣、接收方未加），
-    # 这里起一个低频守护线程定期清理并退款。
+    # 运维设置覆盖（DB > config.yaml）：必须在其它服务读到配置之前应用
     try:
-        import threading as _threading
-
-        def _redpacket_expiry_loop():
-            from .routes import social as _social_routes
-            interval = 600.0
-            while True:
-                try:
-                    n = _social_routes.expire_red_packets(24.0)
-                    if n:
-                        logger.info(f"Red packet expiry: {n} expired and refunded")
-                except Exception as ex:      # noqa: BLE001
-                    logger.error(f"Red packet expiry loop failed: {ex}")
-                _threading.Event().wait(interval)
-
-        _threading.Thread(target=_redpacket_expiry_loop, daemon=True,
-                          name="redpacket-expiry").start()
-        logger.info("Red packet expiry loop started (every 10 min, 24h TTL)")
+        from .ops_settings import apply_overrides
+        apply_overrides()
     except Exception as e:
-        logger.warning(f"Red packet expiry loop not started: {e}")
+        logger.error(f"Failed to apply ops_settings overrides: {e}")
+
+    # 模块化服务启动：红包过期退款、定时任务、上游健康探测、DB 备份、日志清理……
+    # 全部由 module_registry 的 spec.services 声明，**只有启用模块的服务才会启动**，
+    # 且与「运行时启用模块」走同一条路径（避免冷启动与热启用两套逻辑漂移）。
+    try:
+        from . import module_registry as _mods
+        svc_errors = _mods.start_services()
+        if svc_errors:
+            logger.warning(f"部分模块服务未能启动：{svc_errors}")
+        enabled = sorted(_mods.enabled_names())
+        logger.info(f"Modules enabled ({len(enabled)}): {', '.join(enabled)}")
+    except Exception as e:
+        logger.error(f"Failed to start module services: {e}")
 
     # Debug Console 独立监听线程：仅在开关打开时启动。
     # 历史实现无条件启动，导致 DEBUG_CONSOLE_ENABLED=false 只管住了 API 鉴权、
     # 却依然在硬编码端口 5001 上 0.0.0.0 监听并把密钥打进日志——既多开一个
     # 对外端口，也会和同端口的隔离环境实例抢监听。
+    # 注意：本机 IPC 服务不属于「模块服务」（它有自己的开关，且不影响 HTTP 面）。
     if not configs.DEBUG_CONSOLE_ENABLED:
         logger.info("Debug Console 已关闭（DEBUG_CONSOLE_ENABLED=false），跳过独立监听线程")
     else:
@@ -369,37 +411,6 @@ def start_background_services() -> None:
             logger.info("Debug Console server starting")
         except Exception as e:
             logger.error(f"Failed to start Debug Console server: {e}")
-
-    try:
-        from .scheduler import start_scheduler
-        start_scheduler()
-        logger.info("Task scheduler started")
-    except Exception as e:
-        logger.error(f"Failed to start task scheduler: {e}")
-
-    try:
-        from .routing import start_health_prober
-        start_health_prober()
-        logger.info("Upstream health prober started")
-    except Exception as e:
-        logger.error(f"Failed to start upstream health prober: {e}")
-
-    try:
-        from .pg_backup import start_backup_loop
-        try:
-            from .ops_settings import apply_overrides
-            apply_overrides()   # WebUI 保存过的运维设置（DB）覆盖 config.yaml
-        except Exception as e:
-            logger.error(f"Failed to apply ops_settings overrides: {e}")
-        start_backup_loop()
-    except Exception as e:
-        logger.error(f"Failed to start db backup scheduler: {e}")
-
-    try:
-        from .retention import start_retention_loop
-        start_retention_loop()
-    except Exception as e:
-        logger.error(f"Failed to start log retention scheduler: {e}")
 
     try:
         from .cluster import cluster

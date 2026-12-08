@@ -53,6 +53,50 @@ class Plugin:
         return self._meta
 
     @property
+    def permissions(self):
+        """本插件的权限集合：``has()`` / ``require()`` / ``list()``。
+
+        未经 manager 加载（单元测试里直接实例化）时给一个空集合——插件代码
+        不需要为「有没有权限管理器」写两套分支。
+        """
+        value = getattr(self, '_permissions', None)
+        if value is None:
+            from ...plugin_permissions import PermissionSet
+            value = PermissionSet(self.plugin_id_fallback)
+            self._permissions = value
+        return value
+
+    @property
+    def plugin_id_fallback(self) -> str:
+        """plugin_id 的兜底（脱离 manager 时用 name）。"""
+        meta = getattr(self, '_meta', None)
+        return getattr(meta, 'plugin_id', '') or self.name or self.__class__.__name__
+
+    @property
+    def fs(self):
+        """受 Space 范围约束的文件访问（``read`` / ``write`` / ``list_dir``）。"""
+        value = getattr(self, '_fs', None)
+        if value is None:
+            from ...plugin_permissions import PluginFS
+            value = PluginFS(self.permissions)
+            self._fs = value
+        return value
+
+    @property
+    def ui(self):
+        """页面包装 API（``wrap`` / ``inject`` / ``install_template``）。
+
+        这是插件修改页面内容的唯一合法通道：包装已渲染的 HTML，不接触应用
+        自己的模板源码。
+        """
+        value = getattr(self, '_ui', None)
+        if value is None:
+            from ...plugin_ui import PluginUI
+            value = PluginUI(self.plugin_id_fallback, self.permissions)
+            self._ui = value
+        return value
+
+    @property
     def package(self):
         """本插件的来源包（目录或 zip），可读取清单、README 与任意资源。"""
         if self._package is None and self._meta is not None:
